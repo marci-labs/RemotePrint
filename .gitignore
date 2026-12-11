@@ -1,0 +1,23 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+## IDE
+.idea/
+
+## OS
+Thumbs.db
+Desktop.ini
+
+## 测试产物（覆盖率报告等）
+TestResults/
+
+## Python 工具脚本字节码
+__pycache__/
+
+# 本机工作资料：交接记录与验证原型只在本地使用，不是仓库的正式内容
+/HANDOFF.md
+/spike/
