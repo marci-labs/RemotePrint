@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Options;
 using RemotePrint.Contracts;
 using RemotePrint.Server;
+using RemotePrint.Server.Conversion;
 using RemotePrint.Server.Storage;
 using RemotePrint.Testing;
 
@@ -56,18 +57,22 @@ public sealed class ApiContractTests
     }
 
     [Fact]
-    public async Task A_body_that_is_not_a_pdf_is_rejected()
+    public async Task A_body_that_is_not_a_supported_document_is_rejected()
     {
         await using var server = await ServerHarness.StartAsync(extraArgs: QuickWindows.Args);
         var store = server.Service<Store>();
 
         using var text = await server.Http.PostAsync(Routes.Jobs + "?deviceId=PC1&requestId=t1", new ByteArrayContent("hello"u8.ToArray()));
         using var empty = await server.Http.PostAsync(Routes.Jobs + "?deviceId=PC1&requestId=t2", new ByteArrayContent([]));
+        using var legacy = await server.Http.PostAsync(Routes.Jobs + "?deviceId=PC1&requestId=t3", new ByteArrayContent(SampleDocuments.LegacyOffice()));
 
         Assert.Equal(HttpStatusCode.BadRequest, text.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
-        Assert.Null(await store.FindJobByRequestIdAsync("t1", CancellationToken.None));
-        Assert.Null(await store.FindJobByRequestIdAsync("t2", CancellationToken.None));
+        Assert.Equal(HttpStatusCode.BadRequest, legacy.StatusCode);
+        foreach (var requestId in new[] { "t1", "t2", "t3" })
+        {
+            Assert.Null(await store.FindJobByRequestIdAsync(requestId, CancellationToken.None));
+        }
     }
 
     [Fact]
@@ -98,6 +103,46 @@ public sealed class ApiContractTests
         Assert.Equal(100, options.MaxCopies);
         Assert.Equal(20L * 1024 * 1024, options.MaxBodyBytes);
         Assert.Equal(53980, ServerOptions.DefaultPort);
+        Assert.Null(options.Conversion.LibreOfficePath);
+        Assert.Equal(0, options.Conversion.MaxConversions);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.Conversion.QueueTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(60), options.Conversion.Timeout);
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    [InlineData(3, 2)]
+    [InlineData(4, 2)]
+    [InlineData(5, 2)]
+    [InlineData(6, 3)]
+    [InlineData(7, 3)]
+    [InlineData(8, 4)]
+    [InlineData(9, 4)]
+    [InlineData(10, 5)]
+    [InlineData(16, 5)]
+    [InlineData(64, 5)]
+    public void The_default_conversion_count_is_half_the_logical_cores_clamped_to_two_and_five(int cores, int expected)
+    {
+        Assert.Equal(expected, ConversionOptions.DefaultConcurrency(cores));
+    }
+
+    [Fact]
+    public void The_libreoffice_location_defaults_to_the_standard_installation()
+    {
+        var located = LibreOfficeLocator.Resolve(null);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LibreOffice", "program", "soffice.com"), located);
+        }
+        else
+        {
+            Assert.Equal("/usr/bin/soffice", located);
+        }
+
+        // 指定了就用指定的；给的是 soffice.exe 时换同目录的 soffice.com，它不存在就原样返回
+        Assert.Equal(Path.Combine(Path.GetTempPath(), "x", "soffice.com"), LibreOfficeLocator.Resolve(Path.Combine(Path.GetTempPath(), "x", "soffice.com")));
+        Assert.Equal(Path.Combine(Path.GetTempPath(), "x", "soffice.exe"), LibreOfficeLocator.Resolve(Path.Combine(Path.GetTempPath(), "x", "soffice.exe")));
     }
 
     [Fact]

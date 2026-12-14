@@ -7,9 +7,10 @@
 
 | 角色 | 装在哪 | 要求 |
 |---|---|---|
-| 服务端 | 局域网内一台常开的 Windows 电脑或服务器 | Windows 10 及以上；放行一个入站端口（默认 53980） |
+| 服务端 | 局域网内一台常开的 Windows 电脑或服务器 | Windows 10 及以上；放行一个入站端口（默认 53980）；装好 LibreOffice（见 3.5） |
 | 客户端 | 连着打印机的那台 Windows 电脑 | Windows 10 及以上；打印机的驱动已经装好 |
 
+- 服务端不需要安装 Office：Word、Excel 文档的读取和排版都由 LibreOffice 完成。连着打印机的客户端电脑上，LibreOffice 和 Office 都不用装。
 - 服务端和客户端的发布包都是自包含的，目标电脑不用安装 .NET。
 - 两台电脑在同一个局域网里。客户端只主动连服务端，不开放入站端口。
 - 客户端与服务端之间不要放会缓冲响应的反向代理：PDF 是随长轮询的响应直接送出的。
@@ -72,7 +73,7 @@ netsh advfirewall firewall add rule name="RemotePrint" dir=in action=allow proto
 | 参数 | 默认值 | 含义 |
 |---|---|---|
 | `--urls` | `http://0.0.0.0:53980` | 监听地址，多个用分号隔开 |
-| `--data-dir` | `%ProgramData%\RemotePrint` | 数据库和日志的目录 |
+| `--data-dir` | `%ProgramData%\RemotePrint` | 数据库、日志和文档转换用的目录 |
 | `--max-copies` | `100` | 一份作业最多的份数 |
 | `--max-body-bytes` | `20971520` | 请求体上限，字节；超过返回 413 |
 | `--validity` | `00:01:00` | 作业的默认有效期（最长 5 分钟） |
@@ -81,6 +82,10 @@ netsh advfirewall firewall add rule name="RemotePrint" dir=in action=allow proto
 | `--grace` | `00:00:30` | 有效期过后留给设备回报结果的时间 |
 | `--poll-timeout` | `00:00:30` | 一次长轮询最多挂多久 |
 | `--online-window` | `00:00:35` | 设备来领过作业之后，多久之内算在线；不能小于 `--poll-timeout` |
+| `--libreoffice` | 标准安装位置（见 3.5） | LibreOffice 主程序 `soffice` 的位置 |
+| `--max-conversions` | CPU 逻辑核心数的一半，最少 2、最多 5 | 同时进行的文档转换数，也是 LibreOffice 配置目录的个数；可以填 1 到 32 |
+| `--conversion-queue` | `00:00:30` | 同时进行的转换已经占满时，提交最多排多久；排不上返回 422 |
+| `--conversion-timeout` | `00:01:00` | 一次文档转换最长多久，到时间结束 LibreOffice 的进程 |
 
 时间一律写成 `时:分:秒`。参数不合法时服务起不来，原因写在控制台和日志里。
 
@@ -89,9 +94,21 @@ netsh advfirewall firewall add rule name="RemotePrint" dir=in action=allow proto
 | 位置 | 内容 |
 |---|---|
 | `<数据目录>\remoteprint.db` | 设备登记、作业记录（含每个请求 ID 对应的响应） |
+| `<数据目录>\libreoffice\profile-1` … | LibreOffice 的配置目录，每个转换并发一个，长期保留；服务启动时补建缺少的 |
+| `<数据目录>\libreoffice\work` | 转换的工作目录：输入、输出和临时文件，用完即删；服务启动时清空 |
 | `<数据目录>\logs\server-yyyyMMdd.log` | 服务端日志，按本机日期一天一个，保留 14 天 |
 
-日志里每个请求一行（方法、路径、状态码、耗时），作业的受理和结束各一行。时间都是本机时间。作业记录目前不会自动清理。
+日志里每个请求一行（方法、路径、状态码、耗时），作业的受理和结束各一行。文档转换每次一行（等待时间、转换时间、用的是哪个配置目录），失败一次一行错误；服务启动时有一行写出 LibreOffice 的位置和实际生效的并发个数，预热每个配置目录各一行。时间都是本机时间。作业记录目前不会自动清理。
+
+### 3.5 LibreOffice 与字体
+
+服务端用 LibreOffice 把 Word、Excel 文档转成 PDF。它是服务端的前置条件，单独安装；服务端不需要安装 Office，客户端电脑上两者都不用装。
+
+- **版本**：验证过的版本是 LibreOffice 26.8.3.1，部署时固定用这个版本。
+- **安装位置**：默认在标准安装位置找，Windows 上是 `%ProgramFiles%\LibreOffice\program\soffice.com`，没有再找 `%ProgramFiles(x86)%` 下的同一位置。装在别处时用 `--libreoffice` 给出主程序的完整路径，例如 `--libreoffice "D:\LibreOffice\program\soffice.com"`。给的是 `soffice.exe` 时，自动改用同目录下的 `soffice.com`。
+- **找不到时**：服务端照常启动，日志里有一行错误。提交 PDF 不受影响；提交 Word、Excel 返回 422 `CONVERSION_FAILED`，原因里写了找过的路径。装好之后不用重启服务，下一次提交就会用上。
+- **字体**：LibreOffice 用服务端上已安装的字体排版。业务模板用到了系统里没有的字体时，要先装到服务端上，否则会被替换成别的字体，版式可能走样。
+- **并发**：同时进行的转换数默认取 CPU 逻辑核心数的一半（最少 2、最多 5），启动日志里写着实际生效的个数。每个进行中的转换峰值约 240 到 325 MB 内存；服务每次启动之后会在后台预热几秒，不影响受理作业。
 
 ## 4. 客户端
 
@@ -133,22 +150,26 @@ RemotePrint.Client.exe --config <配置文件> --no-window [--print-to-file <文
 
 1. 服务端和客户端按上面的步骤跑起来，客户端状态行是「已连接」。
 2. 查设备列表：`GET http://<服务端地址>:53980/api/devices`，里面应该有这台设备。
-3. 提交一份 PDF（把尖括号里的内容换成实际值）：
+3. 提交一份文档，PDF、Word（docx）、Excel（xlsx）都可以，文件内容直接放在请求体里，不需要文件名（把尖括号里的内容换成实际值）：
 
    ```
-   curl -X POST --data-binary @单据.pdf "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
+   curl -X POST --data-binary @单据.docx "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
    ```
 
-4. 返回 202 和一段 JSON，里面有 `jobId`；打印机出纸。
+4. 返回 202 和一段 JSON，里面有 `jobId`；打印机出纸。Word、Excel 文档先由服务端转成 PDF，提交比直接给 PDF 多等 2–3 秒（新装好之后的第一次更久）。
 5. 查询结果：`GET http://<服务端地址>:53980/api/jobs/<jobId>`，`state` 是 `Completed`。
+
+提交返回 422 `CONVERSION_FAILED` 说明文档转换没有成功，响应里的 `message` 是原因，见下一章。
 
 ## 6. 出问题时
 
 | 现象 | 先看什么 |
 |---|---|
 | 提交返回 503 `DEVICE_OFFLINE` | 目标设备 5 秒内没有来领作业：客户端没连上、设备 ID 写错了，或者它正在打印上一个作业。看客户端的状态行和设备列表 |
-| 提交返回 400 `VALIDATION` | 响应里的 `message` 写了哪个参数不对；请求体要以 `%PDF-` 开头 |
-| 作业是 `Failed` | `error` 里是原因。常见的有「找不到打印机」（打印机被改名或删除，在客户端里重新选一台并保存）和 PDF 打不开 |
+| 提交返回 400 `VALIDATION` | 响应里的 `message` 写了哪个参数不对；请求体必须是 PDF、docx 或 xlsx 文件的内容本身，其它格式（包括旧格式的 doc、xls）不收 |
+| 提交返回 422 `CONVERSION_FAILED` | 文档转换没有成功，`message` 是原因，`jobId` 可以拿去查询作业。找不到 LibreOffice：看启动日志，检查有没有装、位置对不对（3.5）；排队超时：同时提交的文档太多或者机器太慢，调大 `--max-conversions` 或 `--conversion-queue`；转换超时：调大 `--conversion-timeout`；LibreOffice 没有生成 PDF：文档多半是坏的，拿它在服务端上手工转一次确认 |
+| 打出来的 Word / Excel 版式不对，或者有乱码 | 业务模板用到的字体没有装在服务端上（见 3.5）；表格的列宽不够时内容会被拆行 |
+| 作业是 `Failed` | `error` 里是原因。常见的有「找不到打印机」（打印机被改名或删除，在客户端里重新选一台并保存）、PDF 打不开，以及文档转换失败（见「提交返回 422」那一行） |
 | 作业是 `Expired` | 设备收到作业时已经过了有效期，通常是上一个作业还没打印完；也可能是设备回报的结果没有送到。作业不会补打，需要的话用新的请求 ID 重新提交 |
 | 客户端状态行是「连不上服务端」 | 服务端在不在运行；地址和端口对不对；防火墙有没有放行 |
 | 测试打印成功了但没出纸 | 打开打印机的队列窗口看有没有卡住的作业：打印机脱机、缺纸、暂停了 |
