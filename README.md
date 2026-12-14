@@ -5,6 +5,8 @@
 
 远程打印服务：业务系统提交 Word / Excel 文档或 PDF，连着打印机的那台 Windows 电脑把它打出来。
 
+> **当前进度**：最短链路已经可用——提交 PDF，指定设备打印，查询结果。服务端转换 Word / Excel 文档和终态回调在后续迭代里，见[路线图](docs/ROADMAP.md)。
+
 ## 解决什么问题
 
 业务系统的后台需要在固定地点出纸，而打印机接在一台 Windows 电脑上。RemotePrint 把「提交打印」和「驱动打印机」拆在两端：
@@ -16,22 +18,47 @@
 
 ## 特点
 
-- **文档由服务端转换**：收 Word（docx）、Excel（xlsx）和 PDF，服务端用 LibreOffice 把文档转成 PDF。文档内容由业务系统生成，打印服务不管模板。
-- **及时**：作业有效期默认 60 秒，过期即放弃。
-- **明确的结果**：提交返回 jobId，可以查询；作业结束时可以回调业务系统。
+- **及时**：作业有效期默认 60 秒，过期即放弃；目标设备不在线时提交直接失败，不排队。
+- **明确的结果**：提交返回 jobId，可以查询；作业最终是已完成、失败、已过期三者之一。
 - **幂等**：同一个请求 ID 重放不会重复打印。
-- **不保存文档**：文档只在转换和转发期间短暂存在，不留存。
+- **不保存文档**：文档只在转换和转发期间短暂存在，不留存，客户端也不写临时文件。
 - **配置简单**：客户端只配服务端地址、显示名称和打印机，带本地测试打印。
+- **文档由服务端转换**（后续迭代）：收 Word（docx）、Excel（xlsx）和 PDF，服务端用 LibreOffice 把文档转成 PDF。文档内容由业务系统生成，打印服务不管模板。
+- **终态回调**（后续迭代）：提交时可以给出回调地址，作业结束后收到结果。
+
+## 快速开始
+
+1. 生成发布包：
+
+   ```
+   dotnet publish src/RemotePrint.Server -p:PublishProfile=win-x64 -o <输出目录>
+   dotnet publish src/RemotePrint.Client -p:PublishProfile=win-x64 -o <输出目录>
+   ```
+
+2. 在服务端电脑上运行 `RemotePrint.Server.exe`（默认监听 53980 端口），注册成 Windows 服务的做法见部署文档。
+3. 在连打印机的电脑上运行 `RemotePrint.Client.exe`：填服务端地址、选打印机、点「测试打印」，然后保存。
+4. 提交一份 PDF：
+
+   ```
+   curl -X POST --data-binary @单据.pdf "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
+   ```
+
+详细的步骤、参数和排障见[运行与部署](docs/DEPLOYMENT.md)，接口见[设计文档](docs/DESIGN.md)第 5 章。
 
 ## 文档
 
-- [需求](docs/REQUIREMENTS.md) · [设计](docs/DESIGN.md) · [协作流程](docs/WORKFLOW.md) · [路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md)
+- [需求](docs/REQUIREMENTS.md) · [设计](docs/DESIGN.md) · [运行与部署](docs/DEPLOYMENT.md) · [协作流程](docs/WORKFLOW.md) · [路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md)
 
 ## 开发环境
 
 - .NET 10 SDK（版本由根目录 `global.json` 固定在 10.x）
 - Windows（客户端与端到端测试需要打印驱动）
-- LibreOffice（服务端转换文档需要；固定版本，见[设计文档](docs/DESIGN.md)决策 25）
+- LibreOffice（服务端转换文档的迭代上线后需要；固定版本，见[设计文档](docs/DESIGN.md)决策 25）
+
+```
+dotnet build RemotePrint.slnx
+dotnet test RemotePrint.slnx
+```
 
 参与开发请先读 [AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

@@ -1,0 +1,208 @@
+using System.Diagnostics;
+using System.Drawing.Printing;
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using RemotePrint.Client;
+using RemotePrint.Contracts;
+using RemotePrint.Testing;
+using Xunit;
+
+namespace RemotePrint.EndToEnd.Tests;
+
+/// <summary>服务端和设备端的主循环接在一起跑：提交一份 PDF，看它是不是从「打印机」出来了。</summary>
+public sealed class EndToEndTests
+{
+    public const string FilePrinter = "Microsoft Print to PDF";
+
+    // 端到端要等渲染和打印驱动，有效期给得宽一些
+    static readonly string[] Windows =
+    [
+        "--device-wait", "00:00:02",
+        "--validity", "00:00:30",
+        "--grace", "00:00:05",
+        "--poll-timeout", "00:00:02",
+        "--online-window", "00:00:03",
+    ];
+
+    [SkippableFact]
+    public async Task A_submitted_pdf_prints_on_the_device_and_the_job_completes()
+    {
+        Skip.IfNot(PrinterSettings.InstalledPrinters.Contains(FilePrinter), "这台电脑上没有 Microsoft Print to PDF。");
+        await using var server = await ServerHarness.StartAsync(extraArgs: Windows);
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
+        var output = Path.Combine(outputDirectory, "printed.pdf");
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            var config = NewConfig("E2E-DEVICE", server.BaseUrl);
+            await using var worker = new DeviceWorker(() => config, outputFile: output);
+            worker.Start();
+            await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "客户端没有连上服务端。");
+
+            // 登记过的设备带着显示名称出现在设备列表里
+            using var devices = await server.Http.GetAsync(Routes.Devices);
+            var list = await devices.Content.ReadFromJsonAsync(Json.Context.DeviceListResponse);
+            Assert.Equal("端到端测试", list!.Devices.Single(d => d.DeviceId == "E2E-DEVICE").DisplayName);
+
+            using var response = await server.Http.PostAsync(Routes.Jobs + "?deviceId=E2E-DEVICE&requestId=e2e-1&copies=2",
+                new ByteArrayContent(SamplePdf.Create(2)));
+            var info = await response.Content.ReadFromJsonAsync(Json.Context.JobInfo);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+
+            var final = await WaitForEndAsync(server, info!.JobId);
+            Assert.True(final!.State == JobState.Completed, $"作业应该成功，实际是 {final.State}：{final.Error}");
+
+            // 打印驱动写文件是异步的：等它写完
+            await Wait.UntilAsync(() => File.Exists(output) && IsStable(output), TimeSpan.FromSeconds(20), "打印驱动没有写出文件。");
+            using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
+            Assert.Equal(4u, printed.Count);
+            // 输出目录里只有打印驱动写的那个文件：客户端没有留下临时文件
+            Assert.Equal("printed.pdf", Path.GetFileName(Directory.GetFiles(outputDirectory).Single()));
+            Assert.Equal(DeviceState.Online, worker.Status.State);
+            Assert.NotNull(worker.Status.LastJobAt);
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory)) Directory.Delete(outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_missing_printer_makes_the_job_fail_with_the_reason()
+    {
+        await using var server = await ServerHarness.StartAsync(extraArgs: Windows);
+        var config = NewConfig("E2E-NOPRINTER", server.BaseUrl);
+        config.PrinterName = "没有这台打印机";
+        await using var worker = new DeviceWorker(() => config);
+        worker.Start();
+        await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "客户端没有连上服务端。");
+
+        using var response = await server.Http.PostAsync(Routes.Jobs + "?deviceId=E2E-NOPRINTER&requestId=e2e-2",
+            new ByteArrayContent(SamplePdf.Create(1)));
+        var info = await response.Content.ReadFromJsonAsync(Json.Context.JobInfo);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+
+        var final = await WaitForEndAsync(server, info!.JobId);
+        Assert.Equal(JobState.Failed, final!.State);
+        Assert.Contains("找不到打印机", final.Error);
+
+        // 打印失败不影响继续领作业
+        await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(5), "打印失败之后客户端应该回到在线状态。");
+    }
+
+    [Fact]
+    public async Task A_job_that_arrives_expired_is_not_printed()
+    {
+        // 用一个假的服务端交出一份「已经过期」的作业：服务端在响应头里告诉设备剩余有效秒数
+        var pdf = SamplePdf.Create(1);
+        var reported = new TaskCompletionSource<(string JobId, ReportRequest Request)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var stub = builder.Build();
+        var handedOut = 0;
+        stub.MapPost(Routes.ClientRegister, () => Results.NoContent());
+        stub.MapPost(Routes.ClientPoll, async (HttpContext context) =>
+        {
+            if (Interlocked.Exchange(ref handedOut, 1) == 1)
+            {
+                context.Response.StatusCode = StatusCodes.Status204NoContent;
+                return;
+            }
+            context.Response.ContentType = "application/pdf";
+            context.Response.Headers[Headers.JobId] = "expired-1";
+            context.Response.Headers[Headers.Copies] = "1";
+            context.Response.Headers[Headers.ExpiresIn] = "0";
+            await context.Response.Body.WriteAsync(pdf, context.RequestAborted);
+        });
+        stub.MapPost(Routes.Report("{jobId}"), async (string jobId, HttpContext context) =>
+        {
+            var request = await context.Request.ReadFromJsonAsync(Json.Context.ReportRequest);
+            reported.TrySetResult((jobId, request!));
+            return Results.Json(new ReportResponse(true), Json.Options);
+        });
+        await stub.StartAsync();
+
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var config = NewConfig("E2E-EXPIRED", stub.Urls.Single().TrimEnd('/'));
+            await using var worker = new DeviceWorker(() => config, outputFile: Path.Combine(outputDirectory, "printed.pdf"));
+            worker.Start();
+
+            var report = await reported.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal("expired-1", report.JobId);
+            Assert.Equal("E2E-EXPIRED", report.Request.DeviceId);
+            Assert.Equal(JobState.Expired, report.Request.State);
+            Assert.Contains("有效期", report.Request.Error);
+            Assert.Empty(Directory.Exists(outputDirectory) ? Directory.GetFiles(outputDirectory) : []);
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory)) Directory.Delete(outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Changing_the_server_moves_the_worker_without_waiting_for_the_old_poll()
+    {
+        // 第一个服务端用默认的长轮询窗口（30 秒）：客户端正挂在上面等作业
+        await using var first = await ServerHarness.StartAsync();
+        await using var second = await ServerHarness.StartAsync(extraArgs: Windows);
+        var current = NewConfig("E2E-SWITCH", first.BaseUrl);
+        await using var worker = new DeviceWorker(() => current);
+        worker.Start();
+        await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "客户端没有连上第一个服务端。");
+
+        current = NewConfig("E2E-SWITCH", second.BaseUrl);
+        worker.ConfigChanged();
+
+        var watch = Stopwatch.StartNew();
+        var registered = await Wait.ForAsync(async () =>
+        {
+            using var response = await second.Http.GetAsync(Routes.Devices);
+            var list = await response.Content.ReadFromJsonAsync(Json.Context.DeviceListResponse);
+            return list!.Devices.FirstOrDefault(d => d.DeviceId == "E2E-SWITCH");
+        }, TimeSpan.FromSeconds(5), "换服务端之后客户端没有马上到新的服务端登记。");
+        Assert.Equal("端到端测试", registered.DisplayName);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"换服务端用了 {watch.Elapsed.TotalSeconds:0.0} 秒。");
+    }
+
+    [Fact]
+    public async Task The_worker_reports_offline_when_the_server_is_unreachable()
+    {
+        var config = NewConfig("E2E-OFFLINE", "http://127.0.0.1:1");
+        await using var worker = new DeviceWorker(() => config);
+        worker.Start();
+
+        await Wait.UntilAsync(() => worker.Status.State == DeviceState.Offline, TimeSpan.FromSeconds(10), "连不上服务端时应该显示离线。");
+        Assert.Contains("连不上服务端", worker.Status.Message);
+    }
+
+    static ClientConfig NewConfig(string deviceId, string serverUrl) =>
+        new() { DeviceId = deviceId, DisplayName = "端到端测试", ServerUrl = serverUrl, PrinterName = FilePrinter, Dpi = 150 };
+
+    static async Task<JobInfo> WaitForEndAsync(ServerHarness server, string jobId) =>
+        await Wait.ForAsync(async () =>
+        {
+            var current = await new FakeDevice(server, "caller").GetJobAsync(jobId);
+            return current?.State == JobState.Pending ? null : current;
+        }, TimeSpan.FromSeconds(30), "作业没有结束。") ?? throw new InvalidOperationException();
+
+    static readonly Dictionary<string, (long Size, DateTime Seen)> s_lastSeen = [];
+
+    /// <summary>文件大小半秒钟没变才算写完。</summary>
+    static bool IsStable(string path)
+    {
+        var size = new FileInfo(path).Length;
+        var now = DateTime.UtcNow;
+        if (s_lastSeen.TryGetValue(path, out var last) && last.Size == size && now - last.Seen > TimeSpan.FromMilliseconds(500)) return true;
+        if (!s_lastSeen.TryGetValue(path, out last) || last.Size != size) s_lastSeen[path] = (size, now);
+        return false;
+    }
+}

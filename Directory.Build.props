@@ -1,0 +1,17 @@
+<Project>
+
+  <!-- 所有工程共用的编译设置 -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- 只带英文资源包：界面文案与接口消息都在代码里，用不到框架的本地化资源 -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Authors>RemotePrint Contributors</Authors>
+    <Product>RemotePrint</Product>
+    <Copyright>Copyright (c) 2026 RemotePrint Contributors</Copyright>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+</Project>

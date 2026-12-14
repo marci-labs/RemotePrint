@@ -1,0 +1,65 @@
+# 日常 CI：push master / PR / 手动触发——dotnet 构建与测试。
+# 「构建与测试」是 master 门禁的必需检查；改它的名字前先改门禁，避免出现无保护的窗口。
+name: ci
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支的新推送取消未完成的旧运行
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_VERSION: '10.0.x'
+
+jobs:
+  test:
+    name: 构建与测试
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: dotnet restore
+        run: dotnet restore RemotePrint.slnx
+      - name: dotnet build
+        run: dotnet build RemotePrint.slnx -c Release --no-restore
+      - name: dotnet test
+        run: dotnet test RemotePrint.slnx -c Release --no-build --no-restore --logger "trx;LogFileName=results.trx" --results-directory TestResults
+
+      - name: 上传测试结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: '**/TestResults/**/*.trx'
+          if-no-files-found: ignore
+
+  # 客户端只能编给 Windows；服务端要在 Linux 上也能构建和通过测试，为之后的容器部署留好路
+  server-linux:
+    name: 服务端（Linux）构建与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: dotnet restore
+        run: dotnet restore tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj
+      - name: dotnet build
+        run: dotnet build tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj -c Release --no-restore
+      - name: dotnet test
+        run: dotnet test tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj -c Release --no-build --no-restore
