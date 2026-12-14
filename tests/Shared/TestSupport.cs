@@ -300,3 +300,34 @@ public static class Wait
         }
     }
 }
+
+/// <summary>等打印驱动把输出文件写完：文件存在、有内容，并且大小半秒钟没有变。超时抛 TimeoutException。</summary>
+public static class PrintedFile
+{
+    static readonly TimeSpan StableFor = TimeSpan.FromMilliseconds(500);
+    static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
+
+    public static void WaitUntilComplete(string path, TimeSpan? timeout = null) =>
+        WaitUntilCompleteAsync(path, timeout).GetAwaiter().GetResult();
+
+    public static async Task WaitUntilCompleteAsync(string path, TimeSpan? timeout = null)
+    {
+        // 平台坑：打印到文件的调用返回时不保证文件已经写完，出现过文件已经存在、还是 0 字节的情况，所以 0 字节不算写完
+        var limit = timeout ?? DefaultTimeout;
+        var deadline = DateTime.UtcNow + limit;
+        long size = -1;
+        var since = DateTime.UtcNow;
+        while (true)
+        {
+            var current = File.Exists(path) ? new FileInfo(path).Length : -1;
+            if (current != size)
+            {
+                size = current;
+                since = DateTime.UtcNow;
+            }
+            if (size > 0 && DateTime.UtcNow - since >= StableFor) return;
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException($"打印驱动在 {limit.TotalSeconds:0.#} 秒内没有写出文件「{path}」。");
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+    }
+}

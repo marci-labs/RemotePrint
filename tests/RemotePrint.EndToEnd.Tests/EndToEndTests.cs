@@ -57,8 +57,7 @@ public sealed class EndToEndTests
             var final = await WaitForEndAsync(server, info!.JobId);
             Assert.True(final!.State == JobState.Completed, $"作业应该成功，实际是 {final.State}：{final.Error}");
 
-            // 打印驱动写文件是异步的：等它写完
-            await Wait.UntilAsync(() => File.Exists(output) && IsStable(output), TimeSpan.FromSeconds(20), "打印驱动没有写出文件。");
+            await PrintedFile.WaitUntilCompleteAsync(output);
             using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
             Assert.Equal(4u, printed.Count);
             // 输出目录里只有打印驱动写的那个文件：客户端没有留下临时文件
@@ -97,7 +96,7 @@ public sealed class EndToEndTests
             var final = await WaitForEndAsync(server, info!.JobId);
             Assert.True(final!.State == JobState.Completed, $"作业应该成功，实际是 {final.State}：{final.Error}");
 
-            await Wait.UntilAsync(() => File.Exists(output) && IsStable(output), TimeSpan.FromSeconds(20), "打印驱动没有写出文件。");
+            await PrintedFile.WaitUntilCompleteAsync(output);
             using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
             Assert.Equal(4u, printed.Count);
             Assert.Equal("printed.pdf", Path.GetFileName(Directory.GetFiles(outputDirectory).Single()));
@@ -237,16 +236,4 @@ public sealed class EndToEndTests
             var current = await new FakeDevice(server, "caller").GetJobAsync(jobId);
             return current?.State == JobState.Pending ? null : current;
         }, TimeSpan.FromSeconds(30), "作业没有结束。") ?? throw new InvalidOperationException();
-
-    static readonly Dictionary<string, (long Size, DateTime Seen)> s_lastSeen = [];
-
-    /// <summary>文件大小半秒钟没变才算写完。</summary>
-    static bool IsStable(string path)
-    {
-        var size = new FileInfo(path).Length;
-        var now = DateTime.UtcNow;
-        if (s_lastSeen.TryGetValue(path, out var last) && last.Size == size && now - last.Seen > TimeSpan.FromMilliseconds(500)) return true;
-        if (!s_lastSeen.TryGetValue(path, out last) || last.Size != size) s_lastSeen[path] = (size, now);
-        return false;
-    }
 }
