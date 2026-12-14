@@ -237,6 +237,7 @@ public sealed class PrintingTests : IDisposable
         var output = Path.Combine(_directory, "printed.pdf");
 
         PrintService.PrintPdf(SamplePdf.Create(2), FilePrinter, copies: 2, dpi: 150, outputFile: output);
+        PrintedFile.WaitUntilComplete(output);
 
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
         Assert.Equal(4u, printed.Count);
@@ -250,6 +251,7 @@ public sealed class PrintingTests : IDisposable
         var output = Path.Combine(_directory, "printed.pdf");
 
         PrintService.PrintPdf(SamplePdf.Create(3), FilePrinter, copies: 1, dpi: 150, outputFile: output);
+        PrintedFile.WaitUntilComplete(output);
 
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
         Assert.Equal(3u, printed.Count);
@@ -262,6 +264,7 @@ public sealed class PrintingTests : IDisposable
         var output = Path.Combine(_directory, "test-page.pdf");
 
         PrintService.PrintTestPage(new ClientConfig { DeviceId = "PC1", DisplayName = "车间电脑", PrinterName = FilePrinter, Dpi = 150 }, output);
+        PrintedFile.WaitUntilComplete(output);
 
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
         Assert.Equal(1u, printed.Count);
@@ -276,6 +279,7 @@ public sealed class PrintingTests : IDisposable
         var output = Path.Combine(_directory, "printed.pdf");
         // 100 × 180 毫米的小页面（标签大小）；第 2 页的蓝方块完整地落在页面里，离页面顶边 22 磅
         PrintService.PrintPdf(SamplePdf.Create(2, width: 283, height: 510), FilePrinter, copies: 1, dpi: 150, outputFile: output);
+        PrintedFile.WaitUntilComplete(output);
 
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 300);
         Assert.Equal(2u, printed.Count);
@@ -305,6 +309,7 @@ public sealed class PrintingTests : IDisposable
         Skip.IfNot(HasFilePrinter, "这台电脑上没有 Microsoft Print to PDF。");
         var output = Path.Combine(_directory, "printed.pdf");
         PrintService.PrintPdf(SamplePdf.Create(2), FilePrinter, copies: 1, dpi: 300, outputFile: output);
+        PrintedFile.WaitUntilComplete(output);
 
         // Microsoft Print to PDF 的可打印区域就是整张纸；纸是 A4 还是 Letter 取决于系统区域，所以按实际的纸推算
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 300);
