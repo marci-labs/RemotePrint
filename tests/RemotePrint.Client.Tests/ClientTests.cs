@@ -300,24 +300,31 @@ public sealed class PrintingTests : IDisposable
     }
 
     [SkippableFact]
-    public void An_A4_pdf_is_printed_at_its_actual_size_when_the_paper_takes_it()
+    public void An_A4_pdf_keeps_its_size_on_A4_paper_and_is_shrunk_and_centred_on_smaller_paper()
     {
         Skip.IfNot(HasFilePrinter, "这台电脑上没有 Microsoft Print to PDF。");
         var output = Path.Combine(_directory, "printed.pdf");
         PrintService.PrintPdf(SamplePdf.Create(2), FilePrinter, copies: 1, dpi: 300, outputFile: output);
 
-        // Microsoft Print to PDF 的可打印区域就是整张纸：A4 的页面放得下，不应该被缩小
+        // Microsoft Print to PDF 的可打印区域就是整张纸；纸是 A4 还是 Letter 取决于系统区域，所以按实际的纸推算
         using var printed = PdfPages.Open(File.ReadAllBytes(output), 300);
         using var paper = printed.Render(1);
         var blue = BlueBounds(paper);
         const double mm = 25.4 / 300;
-        var describe = $"纸是 {paper.Width * mm:0.0}×{paper.Height * mm:0.0} 毫米；蓝方块左边 {blue.Left * mm:0.0} 毫米，上边 {blue.Top * mm:0.0} 毫米，" +
-                       $"边长 {(blue.Right - blue.Left) * mm:0.0}×{(blue.Bottom - blue.Top) * mm:0.0} 毫米。";
+        const double pt = 25.4 / 72;
+        var pageWidth = 595 * pt;
+        var pageHeight = 842 * pt;
+        var scale = Math.Min(1, Math.Min(paper.Width * mm / pageWidth, paper.Height * mm / pageHeight));
         var tolerance = 1.5 / mm;
-        // 第 2 页的蓝方块离页面左边 50 磅、顶边 22 磅，200 磅见方
-        Assert.True(Math.Abs(blue.Left - 50 * 25.4 / 72 / mm) < tolerance, describe);
-        Assert.True(Math.Abs(blue.Top - 22 * 25.4 / 72 / mm) < tolerance, describe);
-        Assert.True(Math.Abs(blue.Right - blue.Left - 200 * 25.4 / 72 / mm) < tolerance, describe);
+        // 页面在纸上居中；第 2 页的蓝方块离页面左边 50 磅、顶边 22 磅，200 磅见方，都跟着缩放
+        var left = ((paper.Width * mm - pageWidth * scale) / 2 + 50 * pt * scale) / mm;
+        var top = ((paper.Height * mm - pageHeight * scale) / 2 + 22 * pt * scale) / mm;
+        var side = 200 * pt * scale / mm;
+        var describe = $"纸是 {paper.Width * mm:0.0}×{paper.Height * mm:0.0} 毫米，缩放 {scale:0.000}；蓝方块左边 {blue.Left * mm:0.0} 毫米（应为 {left * mm:0.0}），" +
+                       $"上边 {blue.Top * mm:0.0} 毫米（应为 {top * mm:0.0}），边长 {(blue.Right - blue.Left) * mm:0.0}×{(blue.Bottom - blue.Top) * mm:0.0} 毫米（应为 {side * mm:0.0}）。";
+        Assert.True(Math.Abs(blue.Left - left) < tolerance, describe);
+        Assert.True(Math.Abs(blue.Top - top) < tolerance, describe);
+        Assert.True(Math.Abs(blue.Right - blue.Left - side) < tolerance, describe);
     }
 
     /// <summary>蓝色像素的外接矩形，单位像素。每 3 个像素采样一次。</summary>
