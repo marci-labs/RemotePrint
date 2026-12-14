@@ -23,7 +23,8 @@ public sealed class LibreOfficeConversionTests
         "--online-window", "00:00:03",
     ];
 
-    static readonly string[] OneSlotWithAHalfSecondTimeout = [.. Windows, "--max-conversions", "1", "--conversion-timeout", "00:00:00.5"];
+    // 超时要比任何一次转换都短：Linux 运行器上一页的 docx 不到半秒就转完了，所以给得很小
+    static readonly string[] OneSlotWithATinyTimeout = [.. Windows, "--max-conversions", "1", "--conversion-timeout", "00:00:00.1"];
     static readonly string[] OneSlot = [.. Windows, "--max-conversions", "1"];
 
     static Action<IServiceCollection> RecordedBy(RecordingLibreOffice libreoffice) => services => services.AddSingleton<ILibreOffice>(libreoffice);
@@ -211,7 +212,7 @@ public sealed class LibreOfficeConversionTests
         try
         {
             string profile;
-            await using (var server = await ServerHarness.StartAsync(dataDir, OneSlotWithAHalfSecondTimeout))
+            await using (var server = await ServerHarness.StartAsync(dataDir, OneSlotWithATinyTimeout))
             {
                 var device = new FakeDevice(server, "PC1");
                 string jobId;
@@ -225,7 +226,7 @@ public sealed class LibreOfficeConversionTests
                     Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
                     Assert.Equal(ErrorCodes.ConversionFailed, body.Error);
                     Assert.Contains("强制结束", body.Message);
-                    Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30));
+                    Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(30));
                     jobId = body.JobId!;
                     Assert.Equal(JobState.Failed, (await device.GetJobAsync(jobId))!.State);
                     Assert.False(polling.NextJob.IsCompleted);
