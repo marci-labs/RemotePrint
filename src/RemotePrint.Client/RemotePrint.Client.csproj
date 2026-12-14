@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>RemotePrint.Client</RootNamespace>
+    <AssemblyName>RemotePrint.Client</AssemblyName>
+    <AssemblyTitle>RemotePrint 客户端</AssemblyTitle>
+    <!-- 让系统控件使用现代外观，并让窗口按屏幕缩放比例正确显示 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DebugType>embedded</DebugType>
+    <!-- 裁剪分析对 WinRT 投影（PDF 渲染依赖）的泛型回退路径报 IL2081，属于投影自身的注解缺口；本项目的代码不使用动态访问注解，
+         这个代码号只可能来自投影。升级 Windows SDK 投影包后，要用裁剪后的发布产物实测一遍 PDF 渲染和打印。 -->
+    <NoWarn>$(NoWarn);IL2081</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemotePrint.Client.Core\RemotePrint.Client.Core.csproj" />
+  </ItemGroup>
+
+</Project>

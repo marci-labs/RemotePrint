@@ -1,0 +1,8 @@
+# 文本文件一律用 LF 入库；Windows 批处理和 Visual Studio 解决方案文件在工作区里保持 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sln text eol=crlf
+*.png binary
+*.jpg binary
+*.pdf binary

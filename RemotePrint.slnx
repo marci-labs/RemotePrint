@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RemotePrint.Client.Core/RemotePrint.Client.Core.csproj" />
+    <Project Path="src/RemotePrint.Client/RemotePrint.Client.csproj" />
+    <Project Path="src/RemotePrint.Contracts/RemotePrint.Contracts.csproj" />
+    <Project Path="src/RemotePrint.Server/RemotePrint.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RemotePrint.Client.Tests/RemotePrint.Client.Tests.csproj" />
+    <Project Path="tests/RemotePrint.EndToEnd.Tests/RemotePrint.EndToEnd.Tests.csproj" />
+    <Project Path="tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj" />
+  </Folder>
+</Solution>
