@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using RemotePrint.Contracts;
 using RemotePrint.Server.Devices;
 using RemotePrint.Server.Storage;
@@ -71,6 +72,29 @@ public sealed class JobCoordinator(Store store, DeviceDirectory devices, ServerO
     /// <summary>PDF 没有送完：作业明确失败，设备手里没有完整的 PDF，不会打印。</summary>
     public Task FailDeliveryAsync(Job job, CancellationToken ct) =>
         FinishAsync(job, JobState.Failed, "PDF 没有送完。", ct);
+
+    /// <summary>
+    /// 文档转换失败：作业没有交给设备，一建立就是终态，之后可以按 jobId 查询，重放时返回它的信息。
+    /// 返回 null；同一个请求 ID 在等待和转换期间已经被别的请求受理时，返回那个作业存的响应，调用方按重放处理。
+    /// </summary>
+    public async Task<string?> FailConversionAsync(JobRow draft, string reason, CancellationToken ct)
+    {
+        var at = time.GetUtcNow();
+        var info = draft.ToInfo() with { State = JobState.Failed, FinishedAt = at, Error = reason };
+        var row = draft with
+        {
+            State = JobState.Failed,
+            PdfSize = 0,
+            FinishedAt = at,
+            Error = reason,
+            Response = JsonSerializer.Serialize(info, Contracts.Json.Context.JobInfo),
+        };
+        if (!await store.TryInsertJobAsync(row, ct).ConfigureAwait(false))
+        {
+            return (await store.FindJobByRequestIdAsync(draft.RequestId, ct).ConfigureAwait(false))?.Response;
+        }
+        return null;
+    }
 
     public async Task<ReportVerdict> ReportAsync(string jobId, JobState state, string? error, CancellationToken ct)
     {

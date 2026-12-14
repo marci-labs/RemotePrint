@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using RemotePrint.Client;
 using RemotePrint.Contracts;
+using RemotePrint.Server.Conversion;
 using RemotePrint.Testing;
 using Xunit;
 
@@ -64,6 +65,49 @@ public sealed class EndToEndTests
             Assert.Equal("printed.pdf", Path.GetFileName(Directory.GetFiles(outputDirectory).Single()));
             Assert.Equal(DeviceState.Online, worker.Status.State);
             Assert.NotNull(worker.Status.LastJobAt);
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory)) Directory.Delete(outputDirectory, recursive: true);
+        }
+    }
+
+    [SkippableFact]
+    public async Task A_submitted_word_document_is_converted_prints_on_the_device_and_the_job_completes()
+    {
+        Skip.IfNot(PrinterSettings.InstalledPrinters.Contains(FilePrinter), "这台电脑上没有 Microsoft Print to PDF。");
+        LibreOfficeSetup.SkipIfMissing();
+        await using var server = await ServerHarness.StartAsync(extraArgs: Windows);
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
+        var output = Path.Combine(outputDirectory, "printed.pdf");
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            var config = NewConfig("E2E-DOC", server.BaseUrl);
+            await using var worker = new DeviceWorker(() => config, outputFile: output);
+            worker.Start();
+            await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "客户端没有连上服务端。");
+
+            // 两页的 docx 打两份：服务端先转成 PDF，设备端渲染后交给打印驱动
+            using var response = await server.Http.PostAsync(Routes.Jobs + "?deviceId=E2E-DOC&requestId=e2e-doc&copies=2",
+                new ByteArrayContent(SampleDocuments.Word(2)));
+            var info = await response.Content.ReadFromJsonAsync(Json.Context.JobInfo);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+
+            var final = await WaitForEndAsync(server, info!.JobId);
+            Assert.True(final!.State == JobState.Completed, $"作业应该成功，实际是 {final.State}：{final.Error}");
+
+            await Wait.UntilAsync(() => File.Exists(output) && IsStable(output), TimeSpan.FromSeconds(20), "打印驱动没有写出文件。");
+            using var printed = PdfPages.Open(File.ReadAllBytes(output), 96);
+            Assert.Equal(4u, printed.Count);
+            Assert.Equal("printed.pdf", Path.GetFileName(Directory.GetFiles(outputDirectory).Single()));
+
+            // 转换的输入、输出用完就删：数据目录里没有留下文档。预热的目录也在 work 下面，等它跑完再看
+            await server.Service<DocumentConverter>().WarmUp.WaitAsync(TimeSpan.FromSeconds(120));
+            Assert.Empty(Directory.GetDirectories(Path.Combine(server.DataDir, "libreoffice", "work")));
+            var left = Directory.EnumerateFiles(server.DataDir, "*", SearchOption.AllDirectories)
+                .Where(file => Path.GetExtension(file).ToLowerInvariant() is ".docx" or ".xlsx" or ".pdf");
+            Assert.Empty(left);
         }
         finally
         {

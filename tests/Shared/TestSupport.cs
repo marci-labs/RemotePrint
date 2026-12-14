@@ -5,7 +5,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using RemotePrint.Contracts;
 using RemotePrint.Server;
+using RemotePrint.Server.Conversion;
 using RemotePrint.Server.Storage;
+using Xunit;
 
 namespace RemotePrint.Testing;
 
@@ -49,12 +51,19 @@ public sealed class ServerHarness : IAsyncDisposable
 
     public T Service<T>() where T : notnull => App.Services.GetRequiredService<T>();
 
-    public static async Task<ServerHarness> StartAsync(string? dataDir = null, params string[] extraArgs)
+    public static Task<ServerHarness> StartAsync(params string[] extraArgs) => StartAsync(null, null, extraArgs);
+
+    public static Task<ServerHarness> StartAsync(string? dataDir, params string[] extraArgs) => StartAsync(dataDir, null, extraArgs);
+
+    /// <summary>起服务端之前先改容器里的注册，比如把 LibreOffice 换成不启动进程的假实现。</summary>
+    public static Task<ServerHarness> StartAsync(Action<IServiceCollection> configure, params string[] extraArgs) => StartAsync(null, configure, extraArgs);
+
+    public static async Task<ServerHarness> StartAsync(string? dataDir, Action<IServiceCollection>? configure, params string[] extraArgs)
     {
         var dir = dataDir ?? Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
         var args = new List<string> { "--urls", "http://127.0.0.1:0", "--data-dir", dir };
         args.AddRange(extraArgs);
-        var app = RemotePrintHost.Build(args.ToArray());
+        var app = RemotePrintHost.Build(args.ToArray(), configure);
         await app.StartAsync();
         var url = app.Urls.Single().TrimEnd('/');
         return new ServerHarness(app, url, dir, ownsDirectory: dataDir is null);
@@ -86,11 +95,27 @@ public sealed class FakeDevice(ServerHarness server, string deviceId)
 {
     public string DeviceId { get; } = deviceId;
 
+    public ServerHarness Server => server;
+
     public async Task RegisterAsync(string displayName = "车间电脑")
     {
         using var response = await server.Http.PostAsJsonAsync(Routes.ClientRegister, new RegisterRequest(DeviceId, displayName), Json.Options);
         response.EnsureSuccessStatusCode();
     }
+
+    /// <summary>登记并领一次作业，等到的返回值是这次领作业的结果：在轮询到期之前提交的作业会从这里交出来。</summary>
+    public async Task<Task<PollResult>> GoOnlineAsync()
+    {
+        await RegisterAsync();
+        var polling = PollAsync();
+        await WaitOnlineAsync();
+        return polling;
+    }
+
+    /// <summary>等到服务端把这台设备算作在线。</summary>
+    public async Task WaitOnlineAsync() => await Wait.UntilAsync(
+        () => server.DevicesAsync().GetAwaiter().GetResult().Any(d => d.DeviceId == DeviceId),
+        TimeSpan.FromSeconds(5), $"设备 {DeviceId} 没有变成在线。");
 
     /// <summary>领一次作业。服务端在轮询窗口里没有作业时返回 NoContent。</summary>
     public async Task<PollResult> PollAsync(CancellationToken ct = default)
@@ -120,6 +145,101 @@ public sealed class FakeDevice(ServerHarness server, string deviceId)
 
     static string? Header(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+}
+
+/// <summary>像真客户端那样一直领作业：一轮轮询结束就接着领，直到被释放，或者领到一个作业。</summary>
+public sealed class PollingSession : IAsyncDisposable
+{
+    readonly FakeDevice _device;
+    readonly CancellationTokenSource _stop = new();
+    readonly TaskCompletionSource<PollResult> _job = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    readonly Task _loop;
+
+    PollingSession(FakeDevice device)
+    {
+        _device = device;
+        _loop = Task.Run(PollUntilAJobArrivesAsync);
+    }
+
+    /// <summary>领到的那个作业。</summary>
+    public Task<PollResult> NextJob => _job.Task;
+
+    public static async Task<PollingSession> StartAsync(FakeDevice device)
+    {
+        await device.RegisterAsync();
+        var session = new PollingSession(device);
+        await device.WaitOnlineAsync();
+        return session;
+    }
+
+    async Task PollUntilAJobArrivesAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                var result = await _device.PollAsync(_stop.Token);
+                if (result.HasJob)
+                {
+                    // 领到作业之后不再领：真设备打印期间不领作业
+                    _job.TrySetResult(result);
+                    return;
+                }
+            }
+            catch (Exception ex) when ((ex is OperationCanceledException or HttpRequestException) && _stop.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _stop.Cancel();
+        try { await _loop; }
+        catch (OperationCanceledException) { }
+        _stop.Dispose();
+    }
+}
+
+public static class ServerHarnessExtensions
+{
+    /// <summary>设备列表里现在在线的设备。</summary>
+    public static async Task<List<DeviceInfo>> DevicesAsync(this ServerHarness server)
+    {
+        using var response = await server.Http.GetAsync(Routes.Devices);
+        var list = await response.Content.ReadFromJsonAsync(Json.Context.DeviceListResponse);
+        return list!.Devices.ToList();
+    }
+
+    /// <summary>到目前为止的服务端日志。</summary>
+    public static string LogText(this ServerHarness server)
+    {
+        var directory = Path.Combine(server.DataDir, "logs");
+        if (!Directory.Exists(directory)) return "";
+        var text = new StringBuilder();
+        // 服务端还开着这个文件在写：读的时候要允许它继续写
+        foreach (var file in Directory.GetFiles(directory, "server-*.log").Order())
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            text.AppendLine(reader.ReadToEnd());
+        }
+        return text.ToString();
+    }
+}
+
+/// <summary>这台电脑上的 LibreOffice。找不到时，真转换的用例如实报告为跳过。</summary>
+public static class LibreOfficeSetup
+{
+    public static string Location { get; } = RemotePrint.Server.Conversion.LibreOfficeLocator.Resolve(null);
+
+    public static bool Available => File.Exists(Location);
+
+    public static void SkipIfMissing()
+    {
+        Skip.IfNot(Available, $"这台电脑上找不到 LibreOffice（找的是 {Location}），真转换的用例跳过。");
+    }
 }
 
 /// <summary>生成只有色块的 PDF，不需要字体。</summary>

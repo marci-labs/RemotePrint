@@ -53,6 +53,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 文档转换的测试要真跑 LibreOffice。Windows 运行器上没有，那边的转换测试如实报告为跳过
+      - name: 安装 LibreOffice（文档转换测试需要）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-noto-cjk
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}

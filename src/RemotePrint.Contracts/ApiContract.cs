@@ -42,6 +42,7 @@ public static class ErrorCodes
     public const string BodyTooLarge = "BODY_TOO_LARGE";
     public const string DeviceOffline = "DEVICE_OFFLINE";
     public const string DeliveryFailed = "DELIVERY_FAILED";
+    public const string ConversionFailed = "CONVERSION_FAILED";
     public const string NotFound = "NOT_FOUND";
 }
 

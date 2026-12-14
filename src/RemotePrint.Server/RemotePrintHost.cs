@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using RemotePrint.Server.Api;
+using RemotePrint.Server.Conversion;
 using RemotePrint.Server.Devices;
 using RemotePrint.Server.Jobs;
 using RemotePrint.Logging;
@@ -22,9 +23,14 @@ public static class RemotePrintHost
         ["--poll-timeout"] = "Server:Windows:PollTimeout",
         ["--online-window"] = "Server:Windows:OnlineWindow",
         ["--max-body-bytes"] = "Server:MaxBodyBytes",
+        ["--libreoffice"] = "Server:Conversion:LibreOfficePath",
+        ["--max-conversions"] = "Server:Conversion:MaxConversions",
+        ["--conversion-queue"] = "Server:Conversion:QueueTimeout",
+        ["--conversion-timeout"] = "Server:Conversion:Timeout",
     };
 
-    public static WebApplication Build(string[] args)
+    /// <param name="configureServices">追加或者替换容器里的注册，在默认注册之后调用。测试用它换掉 LibreOffice。</param>
+    public static WebApplication Build(string[] args, Action<IServiceCollection>? configureServices = null)
     {
         // 以 Windows 服务运行时工作目录是系统目录，内容根要指到应用所在目录；这一项只能在创建构造器时给
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
@@ -46,6 +52,10 @@ public static class RemotePrintHost
                 && o.Windows.DefaultValidity > TimeSpan.Zero && o.Windows.MaxValidity >= o.Windows.DefaultValidity
                 && o.Windows.Grace >= TimeSpan.Zero && o.Windows.PollTimeout > TimeSpan.Zero && o.Windows.OnlineWindow >= o.Windows.PollTimeout,
                 "时间窗口必须是正数；最长有效期不小于默认有效期；在线判定窗口不小于轮询窗口。")
+            .Validate(o => o.Conversion.MaxConversions is >= 0 and <= ConversionOptions.MaxConversionsLimit,
+                $"MaxConversions 取 0（默认）或者 1 到 {ConversionOptions.MaxConversionsLimit}。")
+            .Validate(o => o.Conversion.QueueTimeout > TimeSpan.Zero && o.Conversion.Timeout > TimeSpan.Zero,
+                "转换的排队时间和单次转换时间必须是正数。")
             .ValidateOnStart();
         builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<ServerOptions>>().Value);
 
@@ -66,6 +76,11 @@ public static class RemotePrintHost
         builder.Services.AddSingleton<SubmitHandler>();
         builder.Services.AddSingleton<PollHandler>();
         builder.Services.AddHostedService<MaintenanceService>();
+        builder.Services.AddSingleton<ILibreOffice>(sp => new LibreOfficeProcess(LibreOfficeLocator.Resolve(
+            sp.GetRequiredService<IOptions<ServerOptions>>().Value.Conversion.LibreOfficePath)));
+        builder.Services.AddSingleton<DocumentConverter>();
+        builder.Services.AddHostedService<ConversionService>();
+        configureServices?.Invoke(builder.Services);
         // 框架每个请求会写四五条日志，长轮询下太吵；接口层自己每个请求记一行
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         // 由容器创建的日志提供程序，容器停掉时才会释放它手里的日志文件句柄

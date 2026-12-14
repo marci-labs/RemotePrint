@@ -5,7 +5,7 @@
 
 远程打印服务：业务系统提交 Word / Excel 文档或 PDF，连着打印机的那台 Windows 电脑把它打出来。
 
-> **当前进度**：最短链路已经可用——提交 PDF，指定设备打印，查询结果。服务端转换 Word / Excel 文档和终态回调在后续迭代里，见[路线图](docs/ROADMAP.md)。
+> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF（服务端要装 LibreOffice）。终态回调在后续迭代里，见[路线图](docs/ROADMAP.md)。
 
 ## 解决什么问题
 
@@ -23,7 +23,7 @@
 - **幂等**：同一个请求 ID 重放不会重复打印。
 - **不保存文档**：文档只在转换和转发期间短暂存在，不留存，客户端也不写临时文件。
 - **配置简单**：客户端只配服务端地址、显示名称和打印机，带本地测试打印。
-- **文档由服务端转换**（后续迭代）：收 Word（docx）、Excel（xlsx）和 PDF，服务端用 LibreOffice 把文档转成 PDF。文档内容由业务系统生成，打印服务不管模板。
+- **文档由服务端转换**：收 PDF、Word（docx）、Excel（xlsx），格式按文件内容识别。Word / Excel 由服务端用 LibreOffice 转成 PDF，业务系统不用自己转；文档内容由业务系统生成，打印服务不管模板。
 - **终态回调**（后续迭代）：提交时可以给出回调地址，作业结束后收到结果。
 
 ## 快速开始
@@ -35,12 +35,12 @@
    dotnet publish src/RemotePrint.Client -p:PublishProfile=win-x64 -o <输出目录>
    ```
 
-2. 在服务端电脑上运行 `RemotePrint.Server.exe`（默认监听 53980 端口），注册成 Windows 服务的做法见部署文档。
+2. 在服务端电脑上装好 LibreOffice，运行 `RemotePrint.Server.exe`（默认监听 53980 端口），注册成 Windows 服务的做法见部署文档。
 3. 在连打印机的电脑上运行 `RemotePrint.Client.exe`：填服务端地址、选打印机、点「测试打印」，然后保存。
-4. 提交一份 PDF：
+4. 提交一份文档（PDF、docx、xlsx 都可以）：
 
    ```
-   curl -X POST --data-binary @单据.pdf "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
+   curl -X POST --data-binary @单据.docx "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
    ```
 
 详细的步骤、参数和排障见[运行与部署](docs/DEPLOYMENT.md)，接口见[设计文档](docs/DESIGN.md)第 5 章。
@@ -53,7 +53,7 @@
 
 - .NET 10 SDK（版本由根目录 `global.json` 固定在 10.x）
 - Windows（客户端与端到端测试需要打印驱动）
-- LibreOffice（服务端转换文档的迭代上线后需要；固定版本，见[设计文档](docs/DESIGN.md)决策 25）
+- LibreOffice（服务端转换文档用；版本固定，见[设计文档](docs/DESIGN.md)决策 25）。本机没有它时，真跑转换的测试会如实报告为跳过，其余测试照常跑
 
 ```
 dotnet build RemotePrint.slnx

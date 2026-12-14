@@ -1,16 +1,18 @@
 using System.Globalization;
 using System.Text.Json;
 using RemotePrint.Contracts;
+using RemotePrint.Server.Conversion;
+using RemotePrint.Server.Devices;
 using RemotePrint.Server.Jobs;
 using RemotePrint.Server.Storage;
 
 namespace RemotePrint.Server.Api;
 
-/// <summary>提交作业：校验参数、查重放、读 PDF，然后交给作业协调。</summary>
-public sealed class SubmitHandler(JobCoordinator jobs, ServerOptions options, TimeProvider time)
+/// <summary>提交作业：校验参数、查重放、识别文档格式、转换、交给作业协调。</summary>
+public sealed class SubmitHandler(
+    JobCoordinator jobs, DeviceDirectory devices, DocumentConverter converter, ServerOptions options, TimeProvider time)
 {
     const int ChunkSize = 64 * 1024;
-    static readonly byte[] PdfSignature = "%PDF-"u8.ToArray();
 
     public async Task<IResult> HandleAsync(HttpContext context, CancellationToken ct)
     {
@@ -21,10 +23,28 @@ public sealed class SubmitHandler(JobCoordinator jobs, ServerOptions options, Ti
         var existing = await jobs.FindByRequestIdAsync(draft.RequestId, ct);
         if (existing is not null) return Results.Text(existing.Response, "application/json", statusCode: StatusCodes.Status200OK);
 
-        var pdf = await ReadPdfAsync(context, ct);
-        if (pdf is null) return Api.Error(StatusCodes.Status413PayloadTooLarge, ErrorCodes.BodyTooLarge, $"请求体超过 {options.MaxBodyBytes / (1024 * 1024)} MB 的上限。");
-        if (pdf.Length == 0) return Api.Bad("请求体是空的：PDF 要放在请求体里。");
-        if (!pdf.AsSpan().StartsWith(PdfSignature)) return Api.Bad("请求体不是 PDF：目前只接受 PDF 文件。");
+        var document = await ReadBodyAsync(context, ct);
+        if (document is null) return Api.Error(StatusCodes.Status413PayloadTooLarge, ErrorCodes.BodyTooLarge, $"请求体超过 {options.MaxBodyBytes / (1024 * 1024)} MB 的上限。");
+        if (document.Length == 0) return Api.Bad("请求体是空的：文档要放在请求体里。");
+        var format = DocumentFormatDetector.Detect(document);
+        if (format == DocumentFormat.Unknown) return Api.Bad("请求体不是 PDF、Word（docx）或 Excel（xlsx）文件。");
+
+        var pdf = document;
+        if (format != DocumentFormat.Pdf)
+        {
+            // 先确认设备在线，再转换：没有人领的作业不值得为它转换
+            if (await devices.WaitForPollAsync(draft.DeviceId, options.Windows.DeviceWait, ct) is null) return DeviceOffline();
+
+            var conversion = await converter.ConvertAsync(draft.JobId, document, format, ct);
+            if (conversion.Pdf is null)
+            {
+                // 等待和转换期间，同一个请求 ID 可能已经被并发的另一个请求受理
+                var racing = await jobs.FailConversionAsync(draft, conversion.Reason!, ct);
+                if (racing is not null) return Results.Text(racing, "application/json", statusCode: StatusCodes.Status200OK);
+                return Api.Error(StatusCodes.Status422UnprocessableEntity, ErrorCodes.ConversionFailed, conversion.Reason!, draft.JobId);
+            }
+            pdf = conversion.Pdf;
+        }
 
         draft = draft with { PdfSize = pdf.Length };
         var result = await jobs.SubmitAsync(draft, pdf, ct);
@@ -35,11 +55,14 @@ public sealed class SubmitHandler(JobCoordinator jobs, ServerOptions options, Ti
             case SubmitOutcome.Replay:
                 return Results.Text(result.Existing!.Response, "application/json", statusCode: StatusCodes.Status200OK);
             case SubmitOutcome.Offline:
-                return Api.Error(StatusCodes.Status503ServiceUnavailable, ErrorCodes.DeviceOffline, $"{(int)options.Windows.DeviceWait.TotalSeconds} 秒内没有设备来领作业。");
+                return DeviceOffline();
             default:
                 await jobs.FailDeliveryAsync(result.Job!, ct);
                 return Api.Error(StatusCodes.Status502BadGateway, ErrorCodes.DeliveryFailed, "PDF 没有送完，作业已失败。", result.Job!.JobId);
         }
+
+        IResult DeviceOffline() =>
+            Api.Error(StatusCodes.Status503ServiceUnavailable, ErrorCodes.DeviceOffline, $"{(int)options.Windows.DeviceWait.TotalSeconds} 秒内没有设备来领作业。");
     }
 
     /// <summary>按查询参数拼出作业在数据库里的那一行。参数有问题时 Draft 为 null。</summary>
@@ -81,7 +104,7 @@ public sealed class SubmitHandler(JobCoordinator jobs, ServerOptions options, Ti
     }
 
     /// <summary>把请求体读进内存。超过上限返回 null。</summary>
-    async Task<byte[]?> ReadPdfAsync(HttpContext context, CancellationToken ct)
+    async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         var chunk = new byte[ChunkSize];
