@@ -215,7 +215,7 @@ var
 begin
   // BinPath 是「带引号的程序路径 + 参数」，也就是服务 ImagePath 的最终内容，直接跟在 binPath= 后面
   BinPath := '"' + ExpandConstant('{app}') + '\{#ServerExe}"' + ServiceArguments;
-  Params := 'create ' + ServiceName + ' binPath= "' + BinPath + '" start= auto';
+  Params := 'create ' + ServiceName + ' binPath= ' + BinPath + ' start= auto';
   Log('注册服务：sc.exe ' + Params);
   for Tries := 1 to 20 do
   begin
