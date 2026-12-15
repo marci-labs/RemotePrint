@@ -1,4 +1,4 @@
-﻿; RemotePrint 服务端的安装程序，同一个脚本编出两个包：完整包带着 LibreOffice，给从零安装用；升级包不带，给已经装有 LibreOffice 的电脑用。
+﻿; RemotePrint 服务端的安装程序，同一个脚本编出两个包：完整包带着 LibreOffice，给从零安装用；升级包不带，LibreOffice 不必随每次发版重新分发。
 ; 用 installer\build.ps1 编译，它传入版本号、发布目录和验证过的 LibreOffice 版本，编完整包时再传入 FullPackage 和随包的官方安装包的位置。
 ; 行为与 docs\DEPLOYMENT.md 的「服务端」一章对应：装文件、（完整包）装 LibreOffice、注册并启动 Windows 服务、放行入站端口。
 ; 服务名、启动类型、失败后重启的设置、防火墙规则名都和手工部署的命令一致，改这里的时候一起改文档。
@@ -68,7 +68,7 @@ chinesesimplified.LibreOfficeDiffers=这台电脑上已经装有 LibreOffice %1�
 chinesesimplified.InstallingLibreOffice=正在安装 LibreOffice %1，需要一两分钟……
 chinesesimplified.LibreOfficeFailed=LibreOffice 没有安装成功（msiexec 的退出码是 %1）。服务端可以先处理 PDF；Word 和 Excel 文档要等 LibreOffice 装好之后才行。详见安装日志。
 #else
-chinesesimplified.NeedsLibreOffice=这台电脑上没有找到 LibreOffice，也还没有装过 RemotePrint 服务端。%n%n这个安装包是升级包，不带 LibreOffice，只能给已经装有 LibreOffice 的电脑安装或升级服务端。%n%n从零安装请用完整包：RemotePrint-Server-Setup-Full-%1.exe。
+chinesesimplified.NoLibreOffice=这台电脑上没有找到 LibreOffice。%n%n这个安装包是升级包，不带 LibreOffice：装完之后服务端只能处理 PDF，Word 和 Excel 文档要等装好 LibreOffice 才行。%n%n之后可以用完整包（RemotePrint-Server-Setup-Full-%1.exe）重新运行一次，或者单独安装 LibreOffice；装好之后不用重启服务。%n%n继续安装吗？
 #endif
 chinesesimplified.ServiceFailed=Windows 服务没有注册成功（退出码 %1）。请用 /LOG 参数重新运行一次，把日志发给维护人员。
 chinesesimplified.ServiceNotRunning=服务 %1 没有在 30 秒内启动。到 Windows 的「服务」里查看它的状态，或者看 %2 下的日志。
@@ -116,6 +116,7 @@ var
   FirewallRuleIsOurs: Boolean;   // 卸载时用：入站规则是不是本安装程序加的，只有是才移除
   RemoveData: Boolean;
   PostInstallFailed: Boolean;    // 安装完成后的步骤有一件没做成，退出码用它区分
+  WithoutLibreOffice: Boolean;   // 升级包装在没有 LibreOffice 的电脑上做全新安装：装完只能处理 PDF，退出码用它提示
 
 // 运行系统目录里的一个命令，等它结束。退出码通过参数返回
 function RunSystem(const Exe, Params: string; var ExitCode: Integer): Boolean;
@@ -321,16 +322,21 @@ begin
       Result := CustomMessage('InstallAborted');
   end;
 #else
-  // 升级包不带 LibreOffice。这台电脑上既没有它、也没装过服务端时，在改动任何东西之前就停下来，让人改用完整包
-  if (Installed = '') and (ServiceState = 0) then
-  begin
-    Log('没有找到 LibreOffice，这台电脑上也没有 RemotePrint 服务端：升级包要求先装好 LibreOffice');
-    Result := FmtMessage(CustomMessage('NeedsLibreOffice'), ['{#MyAppVersion}']);
-  end
-  else if Installed = '' then
+  // 升级包不带 LibreOffice，装到没有它的电脑上时服务端只能处理 PDF。全新安装要让人知道这件事；
+  // 已经装过服务端的按升级处理，只记日志（那台机器可能是用 --libreoffice 指定了装在别处的 LibreOffice）
+  if Installed <> '' then
+    Log('找到 LibreOffice ' + Installed + '，验证过的版本是 {#LibreOfficeVersion}；升级包不改动它')
+  else if ServiceState <> 0 then
     Log('没有找到 LibreOffice；这台电脑上已经装有 RemotePrint 服务端，按升级处理')
   else
-    Log('找到 LibreOffice ' + Installed + '，验证过的版本是 {#LibreOfficeVersion}；升级包不改动它');
+  begin
+    Log('没有找到 LibreOffice：装完之后服务端只能处理 PDF，Word 和 Excel 文档要等装好 LibreOffice 才行');
+    // 静默安装时没有人可以问，只记日志，照常继续
+    if WizardSilent or (MsgBox(FmtMessage(CustomMessage('NoLibreOffice'), ['{#MyAppVersion}']), mbConfirmation, MB_YESNO) = IDYES) then
+      WithoutLibreOffice := True
+    else
+      Result := CustomMessage('InstallAborted');
+  end;
 #endif
 end;
 
@@ -368,11 +374,14 @@ begin
   end;
 end;
 
-// 安装完成后的步骤有一件没做成时返回 10（安装程序自己的退出码只到 6，不会混淆）
+// 安装完成后的步骤有一件没做成时返回 10（安装程序自己的退出码只到 8，不会混淆）。
+// 升级包装在没有 LibreOffice 的电脑上做全新安装、其余都顺利时返回 11：装好了、服务在运行，但只能处理 PDF
 function GetCustomSetupExitCode: Integer;
 begin
   if PostInstallFailed then
     Result := 10
+  else if WithoutLibreOffice then
+    Result := 11
   else
     Result := 0;
 end;
