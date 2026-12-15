@@ -373,6 +373,18 @@ public sealed class EndToEndTests
         Assert.Contains("连不上服务端", worker.Status.Message);
     }
 
+    [Fact]
+    public async Task Disposing_the_worker_twice_does_not_throw()
+    {
+        // 无界面客户端按 --exit-after 退出时，主程序释放一次，进程退出事件里又释放一次
+        var worker = new DeviceWorker(() => NewConfig("E2E-DISPOSE", "http://127.0.0.1:1"));
+        worker.Start();
+        await Wait.UntilAsync(() => worker.Status.State == DeviceState.Offline, TimeSpan.FromSeconds(10), "连不上服务端时应该显示离线。");
+
+        await worker.DisposeAsync();
+        await worker.DisposeAsync();
+    }
+
     static ClientConfig NewConfig(string deviceId, string serverUrl) =>
         new() { DeviceId = deviceId, DisplayName = "端到端测试", ServerUrl = serverUrl, PrinterName = FilePrinter, Dpi = 150 };
 
