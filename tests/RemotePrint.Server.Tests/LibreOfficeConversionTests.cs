@@ -185,8 +185,22 @@ public sealed class LibreOfficeConversionTests
     public async Task Two_documents_submitted_together_are_both_converted_each_in_its_own_profile()
     {
         LibreOfficeSetup.SkipIfMissing();
-        var libreoffice = new RecordingLibreOffice(LibreOfficeSetup.Location);
+        // 先到的作业停在真转换门口，第二个作业也进了转换器再一起放行：两个转换一定同时在跑，不靠到达的先后
+        var arrived = 0;
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var libreoffice = new RecordingLibreOffice(LibreOfficeSetup.Location)
+        {
+            BeforeRun = async call =>
+            {
+                if (IsWarmUp(call)) return;
+                if (Interlocked.Increment(ref arrived) == 2) both.TrySetResult();
+                try { await both.Task.WaitAsync(TimeSpan.FromSeconds(30)); }
+                catch (TimeoutException) { throw new TimeoutException("30 秒内第二个作业没有进入转换器：两个作业没有各拿到一个配置目录。"); }
+            },
+        };
         await using var server = await ServerHarness.StartAsync(RecordedBy(libreoffice), [.. Windows, "--max-conversions", "2"]);
+        // 预热一次只占一个名额。等它跑完，两个名额才都空着，两个作业才能同时进转换器
+        await server.Service<DocumentConverter>().WarmUp.WaitAsync(TimeSpan.FromSeconds(120));
         await using var first = await PollingSession.StartAsync(new FakeDevice(server, "PC1"));
         await using var second = await PollingSession.StartAsync(new FakeDevice(server, "PC2"));
 

@@ -117,6 +117,7 @@ public sealed class ClientConfigTests : IDisposable
 }
 
 /// <summary>渲染和打印：PDF 到纸张这一段在本机就能验证的部分。</summary>
+[PrintOneAtATime]
 public sealed class PrintingTests : IDisposable
 {
     public const string FilePrinter = "Microsoft Print to PDF";

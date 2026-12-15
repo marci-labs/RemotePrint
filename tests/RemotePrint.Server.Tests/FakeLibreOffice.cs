@@ -42,12 +42,16 @@ public sealed class RecordingLibreOffice(string program) : ILibreOffice
 
     public ConcurrentQueue<ConversionPaths> Calls { get; } = new();
 
+    /// <summary>每次真转换开始之前先等它完成。参数是这次的路径，预热也会经过这里；不给就不等。</summary>
+    public Func<ConversionPaths, Task>? BeforeRun { get; set; }
+
     public string Location => _inner.Location;
     public bool Exists => _inner.Exists;
 
-    public Task<LibreOfficeResult> RunAsync(ConversionPaths paths, TimeSpan timeout, CancellationToken ct)
+    public async Task<LibreOfficeResult> RunAsync(ConversionPaths paths, TimeSpan timeout, CancellationToken ct)
     {
         Calls.Enqueue(paths);
-        return _inner.RunAsync(paths, timeout, ct);
+        if (BeforeRun is not null) await BeforeRun(paths).ConfigureAwait(false);
+        return await _inner.RunAsync(paths, timeout, ct).ConfigureAwait(false);
     }
 }
