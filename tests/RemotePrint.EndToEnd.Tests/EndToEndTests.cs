@@ -15,6 +15,7 @@ using Xunit;
 namespace RemotePrint.EndToEnd.Tests;
 
 /// <summary>服务端和设备端的主循环接在一起跑：提交一份 PDF，看它是不是从「打印机」出来了。</summary>
+[PrintOneAtATime]
 public sealed class EndToEndTests
 {
     public const string FilePrinter = "Microsoft Print to PDF";

@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -326,8 +328,71 @@ public static class PrintedFile
                 since = DateTime.UtcNow;
             }
             if (size > 0 && DateTime.UtcNow - since >= StableFor) return;
-            if (DateTime.UtcNow >= deadline) throw new TimeoutException($"打印驱动在 {limit.TotalSeconds:0.#} 秒内没有写出文件「{path}」。");
+            if (DateTime.UtcNow >= deadline)
+            {
+                // 文件建没建过要分开说：没有文件是作业没轮到，有文件没内容是作业卡在一半
+                var state = File.Exists(path) ? $"文件已经建好，{new FileInfo(path).Length} 字节" : "文件不存在";
+                throw new TimeoutException($"打印驱动在 {limit.TotalSeconds:0.#} 秒内没有写出文件「{path}」：{state}。");
+            }
             await Task.Delay(50).ConfigureAwait(false);
         }
     }
+}
+
+/// <summary>标在会打印到文件的测试类上：每个用例前后占用、释放「打印到文件」。</summary>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class PrintOneAtATimeAttribute : Xunit.Sdk.BeforeAfterTestAttribute
+{
+    public override void Before(MethodInfo methodUnderTest) => FilePrinterGate.Enter(methodUnderTest, FilePrinterGate.WaitLimit);
+
+    public override void After(MethodInfo methodUnderTest) => FilePrinterGate.Leave(methodUnderTest);
+}
+
+/// <summary>
+/// 「打印到文件」的占用，跨进程有效：几个测试工程并行跑时，任何一个进程里的用例都在这里排队，同一时间全机只有一个在打印。
+/// 平台坑：两个进程的打印同时到达 Microsoft Print to PDF，CI 上出现过作业迟迟不写出文件，所以串行。
+/// 防回归警示：用文件而不是 Mutex，是因为 Mutex 认线程，异步用例里占用和释放不一定落在同一个线程上；
+/// 文件的句柄谁来关都行，持有者异常退出时系统也会代为释放。
+/// </summary>
+public static class FilePrinterGate
+{
+    /// <summary>最多等多久。一个打印用例平常几秒就结束。</summary>
+    public static readonly TimeSpan WaitLimit = TimeSpan.FromMinutes(2);
+
+    static readonly string LockFile = Path.Combine(Path.GetTempPath(), "remoteprint-tests", "print-to-file.lock");
+
+    // 同一个类里的用例挨个跑，按用例方法记住是谁占着；用例跳过或者失败之后 After 照样会调用
+    static readonly ConcurrentDictionary<MethodInfo, FileStream> Held = new();
+
+    public static void Enter(MethodInfo test, TimeSpan wait) => Enter(test, wait, LockFile);
+
+    internal static void Enter(MethodInfo test, TimeSpan wait, string lockFile)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(lockFile)!);
+        var deadline = DateTime.UtcNow + wait;
+        while (true)
+        {
+            try
+            {
+                Held[test] = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return;
+            }
+            catch (IOException ex) when (IsTaken(ex))
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException($"等了 {wait.TotalSeconds:0.#} 秒也没轮到打印：「{lockFile}」一直被别的测试占着，多半是另一个进程里的打印用例卡住了。", ex);
+                }
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    public static void Leave(MethodInfo test)
+    {
+        if (Held.TryRemove(test, out var held)) held.Dispose();
+    }
+
+    // 低 16 位是 Win32 错误码：32（共享冲突）和 33（锁冲突）都表示文件正被别人独占着；别的错误照原样抛出
+    static bool IsTaken(IOException ex) => (ex.HResult & 0xFFFF) is 0x20 or 0x21;
 }
