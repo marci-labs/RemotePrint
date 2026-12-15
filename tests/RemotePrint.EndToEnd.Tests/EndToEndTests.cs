@@ -118,6 +118,23 @@ public sealed class EndToEndTests
     public async Task A_finished_job_calls_back_the_business_system_with_the_result()
     {
         Skip.IfNot(PrinterSettings.InstalledPrinters.Contains(FilePrinter), "这台电脑上没有 Microsoft Print to PDF。");
+
+        await AssertCallbackRoundTripAsync("E2E-CALLBACK", "e2e-callback", SamplePdf.Create(1));
+    }
+
+    [SkippableFact]
+    public async Task A_converted_word_job_calls_back_the_business_system_with_the_result()
+    {
+        Skip.IfNot(PrinterSettings.InstalledPrinters.Contains(FilePrinter), "这台电脑上没有 Microsoft Print to PDF。");
+        LibreOfficeSetup.SkipIfMissing();
+
+        // 一页的 docx：服务端先转成 PDF，设备端打完，结果回到业务系统
+        await AssertCallbackRoundTripAsync("E2E-DOC-CALLBACK", "e2e-doc-callback", SampleDocuments.Word(1));
+    }
+
+    /// <summary>业务系统提交时给出回调地址，之后不再查询：设备打完，回调的内容要和作业查询的结果一致。</summary>
+    static async Task AssertCallbackRoundTripAsync(string deviceId, string requestId, byte[] document)
+    {
         var sink = await CallbackSink.StartAsync();
         await using var receiver = sink;
         await using var server = await ServerHarness.StartAsync(extraArgs: Windows);
@@ -125,15 +142,14 @@ public sealed class EndToEndTests
         try
         {
             Directory.CreateDirectory(outputDirectory);
-            var config = NewConfig("E2E-CALLBACK", server.BaseUrl);
+            var config = NewConfig(deviceId, server.BaseUrl);
             await using var worker = new DeviceWorker(() => config, outputFile: Path.Combine(outputDirectory, "printed.pdf"));
             worker.Start();
             await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "客户端没有连上服务端。");
 
-            // 业务系统提交时给出回调地址，之后不再查询
             using var response = await server.Http.PostAsync(
-                Routes.Jobs + "?deviceId=E2E-CALLBACK&requestId=e2e-callback&callbackUrl=" + Uri.EscapeDataString(sink.Url),
-                new ByteArrayContent(SamplePdf.Create(1)));
+                Routes.Jobs + $"?deviceId={deviceId}&requestId={requestId}&callbackUrl=" + Uri.EscapeDataString(sink.Url),
+                new ByteArrayContent(document));
             var submitted = await response.Content.ReadFromJsonAsync(Json.Context.JobInfo);
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
 
@@ -156,53 +172,91 @@ public sealed class EndToEndTests
     public async Task A_report_for_a_job_the_server_no_longer_knows_is_not_retried()
     {
         // 假的服务端交出一个作业，回报时却说没有这个作业：就像服务端在设备打印的时候重启过
-        var pdf = SamplePdf.Create(1);
-        var reports = 0;
-        var builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        await using var stub = builder.Build();
-        var handedOut = 0;
-        stub.MapPost(Routes.ClientRegister, () => Results.NoContent());
-        stub.MapPost(Routes.ClientPoll, async (HttpContext context) =>
-        {
-            if (Interlocked.Exchange(ref handedOut, 1) == 1)
-            {
-                context.Response.StatusCode = StatusCodes.Status204NoContent;
-                return;
-            }
-            context.Response.ContentType = "application/pdf";
-            context.Response.Headers[Headers.JobId] = "gone-1";
-            context.Response.Headers[Headers.Copies] = "1";
-            context.Response.Headers[Headers.ExpiresIn] = "60";
-            await context.Response.Body.WriteAsync(pdf, context.RequestAborted);
-        });
-        stub.MapPost(Routes.Report("{jobId}"), (string jobId) =>
-        {
-            Interlocked.Increment(ref reports);
-            return Results.NotFound();
-        });
+        await using var stub = new OneJobServer(_ => Results.NotFound());
         await stub.StartAsync();
-
         var outputDirectory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
         try
         {
             Directory.CreateDirectory(outputDirectory);
-            var config = NewConfig("E2E-GONE", stub.Urls.Single().TrimEnd('/'));
+            var config = NewConfig("E2E-GONE", stub.Url);
             await using var worker = new DeviceWorker(() => config, outputFile: Path.Combine(outputDirectory, "printed.pdf"));
             worker.Start();
 
             // 先等到客户端回报，再看它是不是直接回到了在线状态。
             // 原来要重试 5 次、每次隔 1 秒，才会回到在线
-            await Wait.UntilAsync(() => Volatile.Read(ref reports) >= 1, TimeSpan.FromSeconds(15), "客户端没有回报作业的结果。");
+            await Wait.UntilAsync(() => stub.Reports >= 1, TimeSpan.FromSeconds(15), "客户端没有回报作业的结果。");
             await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "回报 404 之后客户端应该直接回到在线状态。");
             await Task.Delay(TimeSpan.FromSeconds(3));
-            Assert.Equal(1, Volatile.Read(ref reports));
+            Assert.Equal(1, stub.Reports);
         }
         finally
         {
             if (Directory.Exists(outputDirectory)) Directory.Delete(outputDirectory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task A_report_that_fails_for_other_reasons_is_still_retried()
+    {
+        // 回报的前两次服务端出错（500），第三次成功：作业其实还在，重试是有意义的
+        await using var stub = new OneJobServer(attempt => attempt <= 2 ? Results.StatusCode(StatusCodes.Status500InternalServerError) : Results.NoContent());
+        await stub.StartAsync();
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            var config = NewConfig("E2E-RETRY", stub.Url);
+            await using var worker = new DeviceWorker(() => config, outputFile: Path.Combine(outputDirectory, "printed.pdf"));
+            worker.Start();
+
+            await Wait.UntilAsync(() => stub.Reports >= 3, TimeSpan.FromSeconds(15), "客户端没有把回报重试到成功。");
+            await Wait.UntilAsync(() => worker.Status.State == DeviceState.Online, TimeSpan.FromSeconds(10), "回报成功之后客户端应该回到在线状态。");
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            Assert.Equal(3, stub.Reports);
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory)) Directory.Delete(outputDirectory, recursive: true);
+        }
+    }
+
+    /// <summary>假的服务端：登记和轮询都照常，只交出一个作业。回报的结果由构造时给的函数决定，参数是这是第几次回报。</summary>
+    sealed class OneJobServer : IAsyncDisposable
+    {
+        readonly WebApplication _app;
+        int _reports;
+
+        public OneJobServer(Func<int, IResult> onReport)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            _app = builder.Build();
+            var handedOut = 0;
+            _app.MapPost(Routes.ClientRegister, () => Results.NoContent());
+            _app.MapPost(Routes.ClientPoll, async (HttpContext context) =>
+            {
+                if (Interlocked.Exchange(ref handedOut, 1) == 1)
+                {
+                    context.Response.StatusCode = StatusCodes.Status204NoContent;
+                    return;
+                }
+                context.Response.ContentType = "application/pdf";
+                context.Response.Headers[Headers.JobId] = "one-1";
+                context.Response.Headers[Headers.Copies] = "1";
+                context.Response.Headers[Headers.ExpiresIn] = "60";
+                await context.Response.Body.WriteAsync(SamplePdf.Create(1), context.RequestAborted);
+            });
+            _app.MapPost(Routes.Report("{jobId}"), (string jobId) => onReport(Interlocked.Increment(ref _reports)));
+        }
+
+        public async ValueTask DisposeAsync() => await _app.DisposeAsync();
+
+        public string Url => _app.Urls.Single().TrimEnd('/');
+
+        public int Reports => Volatile.Read(ref _reports);
+
+        public Task StartAsync() => _app.StartAsync();
     }
 
     [Fact]

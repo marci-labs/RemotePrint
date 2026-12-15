@@ -439,7 +439,61 @@ public sealed class CallbackTests
         Assert.NotNull(await store.FindCallbackAsync(fresh.JobId, ct));
         Assert.Contains("清理了 2 条建立时间超过 7 天的作业记录", server.LogText());
 
-        // 清掉之后，同一个请求 ID 再出现会被当作新请求
-        Assert.True(await store.TryInsertJobAsync(NewJob("old-plain", now, JobState.Pending), ct));
+        // 清掉之后旧作业查不到，同一个请求 ID 再提交就是一个新作业
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Http.GetAsync(Routes.Job(plain.JobId))).StatusCode);
+        await using var polling = await PollingSession.StartAsync(new FakeDevice(server, "PC1"));
+        var again = await SubmitToPollingDeviceAsync(server, "old-plain");
+        await polling.NextJob;
+
+        Assert.NotEqual(plain.JobId, again);
+    }
+
+    [Fact]
+    public void The_defaults_are_the_documented_schedule()
+    {
+        // 这些默认值写在设计文档、部署文档和 CHANGELOG 里，要改就一起改
+        var callback = new CallbackOptions();
+
+        Assert.Equal(new[] { TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(4) }, callback.RetryDelays);
+        Assert.Equal(5, callback.MaxAttempts);
+        Assert.Equal(TimeSpan.FromSeconds(10), callback.Timeout);
+        Assert.Equal(4, callback.Concurrency);
+        Assert.Equal(TimeSpan.FromDays(7), new ServerOptions().JobRetention);
+    }
+
+    [Fact]
+    public async Task The_callback_timeout_and_the_retention_can_be_set_on_the_command_line()
+    {
+        await using var server = await ServerHarness.StartAsync(
+            extraArgs: [.. QuickWindows.Args, "--callback-timeout", "00:00:03", "--job-retention", "2.00:00:00"]);
+        var options = server.Service<ServerOptions>();
+
+        Assert.Equal(TimeSpan.FromSeconds(3), options.Callback.Timeout);
+        Assert.Equal(TimeSpan.FromDays(2), options.JobRetention);
+    }
+
+    [Fact]
+    public async Task Invalid_callback_and_retention_settings_stop_the_server_from_starting()
+    {
+        string[][] cases =
+        [
+            ["--callback-timeout", "00:00:00"],
+            ["--job-retention", "0.12:00:00"],
+            ["--job-retention", "3661.00:00:00"],
+        ];
+        foreach (var settings in cases)
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "remoteprint-tests", Guid.NewGuid().ToString("N"));
+            var app = RemotePrintHost.Build(["--urls", "http://127.0.0.1:0", "--data-dir", directory, .. settings]);
+            try
+            {
+                await Assert.ThrowsAsync<OptionsValidationException>(() => app.StartAsync());
+            }
+            finally
+            {
+                await app.DisposeAsync();
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            }
+        }
     }
 }
