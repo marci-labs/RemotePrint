@@ -5,7 +5,7 @@
 
 远程打印服务：业务系统提交 Word / Excel 文档或 PDF，连着打印机的那台 Windows 电脑把它打出来。
 
-> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果或者等回调，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF（服务端要装 LibreOffice）。安装包在后续迭代里，见[路线图](docs/ROADMAP.md)。
+> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果或者等回调，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF。客户端和服务端各有安装包，服务端的安装包里带着 LibreOffice；进度见[路线图](docs/ROADMAP.md)。
 
 ## 解决什么问题
 
@@ -25,18 +25,20 @@
 - **配置简单**：客户端只配服务端地址、显示名称和打印机，带本地测试打印。
 - **文档由服务端转换**：收 PDF、Word（docx）、Excel（xlsx），格式按文件内容识别。Word / Excel 由服务端用 LibreOffice 转成 PDF，业务系统不用自己转；文档内容由业务系统生成，打印服务不管模板。
 - **终态回调**：提交时给出回调地址，作业结束后服务端主动把结果 POST 过去，没投成的按间隔重试，投递情况可以查。
+- **安装包**：客户端和服务端各一个，双击安装。服务端的安装包一并装好 LibreOffice、注册并启动 Windows 服务、放行入站端口；都支持静默安装和静默卸载。
 
 ## 快速开始
 
-1. 生成发布包：
+1. 生成安装包（需要 Inno Setup 7，第一次会下载 LibreOffice 的官方安装包，见[运行与部署](docs/DEPLOYMENT.md)）：
 
    ```
-   dotnet publish src/RemotePrint.Server -p:PublishProfile=win-x64 -o <输出目录>
-   dotnet publish src/RemotePrint.Client -p:PublishProfile=win-x64 -o <输出目录>
+   installer\build.ps1
    ```
 
-2. 在服务端电脑上装好 LibreOffice，运行 `RemotePrint.Server.exe`（默认监听 53980 端口），注册成 Windows 服务的做法见部署文档。
-3. 在连打印机的电脑上运行 `RemotePrint.Client.exe`：填服务端地址、选打印机、点「测试打印」，然后保存。
+   产物在 `artifacts\installers\` 下。不方便用安装包时也可以用 zip 包手工部署，做法见部署文档的附录 A。
+
+2. 在服务端电脑上运行 `RemotePrint-Server-Setup-<版本>.exe`，按向导走。装完服务已经在运行，默认监听 53980 端口。
+3. 在连打印机的电脑上运行 `RemotePrint-Client-Setup-<版本>.exe`，装完打开客户端：填服务端地址、选打印机、点「测试打印」，然后保存。
 4. 提交一份文档（PDF、docx、xlsx 都可以）：
 
    ```
@@ -56,6 +58,7 @@
 - .NET 10 SDK（版本由根目录 `global.json` 固定在 10.x）
 - Windows（客户端与端到端测试需要打印驱动）
 - LibreOffice（服务端转换文档用；版本固定，见[设计文档](docs/DESIGN.md)决策 25）。本机没有它时，真跑转换的测试会如实报告为跳过，其余测试照常跑
+- Inno Setup 7（只在生成安装包时需要，见[运行与部署](docs/DEPLOYMENT.md)）
 
 ```
 dotnet build RemotePrint.slnx
@@ -66,4 +69,4 @@ dotnet test RemotePrint.slnx
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE)。随安装包分发的第三方组件（LibreOffice）见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
