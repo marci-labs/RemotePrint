@@ -211,13 +211,17 @@ end;
 function CreateService(var ExitCode: Integer): Boolean;
 var
   Tries: Integer;
-  BinPath: string;
+  BinPath, Params: string;
 begin
+  // BinPath 是「带引号的程序路径 + 参数」，也就是服务 ImagePath 的最终内容，直接跟在 binPath= 后面
   BinPath := '"' + ExpandConstant('{app}') + '\{#ServerExe}"' + ServiceArguments;
-  Log('注册服务 ' + ServiceName + '，binPath= ' + BinPath);
+  Params := 'create ' + ServiceName + ' binPath= ' + BinPath + ' start= auto';
+  Log('注册服务：sc.exe ' + Params);
   for Tries := 1 to 20 do
   begin
-    Result := RunSystem('sc.exe', 'create ' + ServiceName + ' binPath= "' + BinPath + '" start= auto', ExitCode) and (ExitCode = 0);
+    // 防回归警示：不能再给 BinPath 包一层引号。多一层时 sc.exe 返回 1639（命令行无效）、服务建不出来；
+    // 而非提权运行时它在打开服务管理器那一步就报拒绝访问，走不到解析命令行，在开发机上测不出来
+    Result := RunSystem('sc.exe', Params, ExitCode) and (ExitCode = 0);
     if Result then
       Exit;
     Sleep(500);
