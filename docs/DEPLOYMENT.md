@@ -36,8 +36,9 @@ installer\build.ps1
 | LibreOffice 26.8.3 的官方安装包 | 只在生成完整包时需要。第一次运行时会从官方站点下载（376 MB）到 `%LOCALAPPDATA%\RemotePrint\tools\download\`，之后复用。脚本会核对它的 SHA-256 和固定值一致，不一致就停下来。网络不方便时用 `-LibreOfficeMsi` 指定已经下载好的那一份 |
 
 - 版本号只有一个来源：根目录 `Directory.Build.props` 里的 `<Version>`。程序的文件属性、安装包的文件名和文件属性都取它。
+- CI 每次运行（push master、PR、手动触发）也会生成这三个安装包，在该次运行页面的 Artifacts 里（`installers`，保留 14 天）。生成之后由 `installer\verify.ps1` 核对：三个包都在、文件名和文件属性里的版本号是对的、大小处在各自的量级。发版前也可以手动运行它。
 - 只要客户端和服务端的升级包时加 `-SkipFull`：不生成完整包，也就不需要 LibreOffice 的官方安装包。
-- 只改了安装脚本、想省掉发布这一步时，加 `-SkipPublish`。
+- 只改了安装脚本、想省掉发布这一步时，加 `-SkipPublish`。这时发布目录里必须是同一个版本的程序，否则构建会停下来。
 - 安装脚本在 `installer\` 下：`RemotePrint.Server.iss`（两个服务端包共用）、`RemotePrint.Client.iss`，两个共用的定义在 `Common.iss`。
 
 ### 2.2 静默安装和静默卸载
