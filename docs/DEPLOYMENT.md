@@ -10,8 +10,8 @@
 | 服务端 | 局域网内一台常开的 Windows 电脑或服务器 | 64 位的 Windows 10 及以上；安装时要管理员权限；放行一个入站端口（默认 53980，安装程序可以代劳） |
 | 客户端 | 连着打印机的那台 Windows 电脑 | 64 位的 Windows 10 及以上；安装时要管理员权限；打印机的驱动已经装好 |
 
-- 两个安装包：`RemotePrint-Server-Setup-<版本>.exe`（约 393 MB，里面带着 LibreOffice 的官方安装包）和 `RemotePrint-Client-Setup-<版本>.exe`（约 8 MB）。安装包都是自包含的，目标电脑不用安装 .NET，服务端也不用联网。
-- 服务端不需要安装 Office：Word、Excel 文档的读取和排版都由 LibreOffice 完成，安装程序会把它一并装上（见 3.5）。连着打印机的客户端电脑上，LibreOffice 和 Office 都不用装。
+- 三个安装包：服务端的完整包 `RemotePrint-Server-Setup-Full-<版本>.exe`（约 393 MB，里面带着 LibreOffice 的官方安装包）、服务端的升级包 `RemotePrint-Server-Setup-<版本>.exe`（约 34 MB，不带 LibreOffice）、客户端 `RemotePrint-Client-Setup-<版本>.exe`（约 8 MB）。安装包都是自包含的，目标电脑不用安装 .NET，服务端也不用联网。服务端第一次安装用完整包，之后升级用升级包。
+- 服务端不需要安装 Office：Word、Excel 文档的读取和排版都由 LibreOffice 完成，完整包会把它一并装上（见 3.5）。连着打印机的客户端电脑上，LibreOffice 和 Office 都不用装。
 - 安装包没有数字签名。从网上下载后第一次运行，Windows 可能提示「Windows 已保护你的电脑」：点「更多信息」，再点「仍要运行」；接着会提示「未知发布者」，确认是 RemotePrint 的安装包后继续。
 - 两台电脑在同一个局域网里。客户端只主动连服务端，不开放入站端口。
 - 客户端与服务端之间不要放会缓冲响应的反向代理：PDF 是随长轮询的响应直接送出的。
@@ -27,21 +27,22 @@
 installer\build.ps1
 ```
 
-它会发布服务端和客户端，确认 LibreOffice 的官方安装包在本地齐全可用，然后编译两个安装脚本。产物在 `artifacts\installers\` 下。
+它会发布服务端和客户端，然后编译安装脚本：客户端编一次，服务端编两次（升级包和完整包）。编完整包之前会确认 LibreOffice 的官方安装包在本地齐全可用。产物在 `artifacts\installers\` 下。
 
 | 要准备的东西 | 说明 |
 |---|---|
 | .NET SDK | 和构建仓库的要求相同 |
 | Inno Setup 7 | 安装包的编译工具。`winget install --id JRSoftware.InnoSetup.7 -e --silent`，或者到 <https://jrsoftware.org/isdl.php> 下载安装。装在别的位置时用 `-IsccPath` 指出 `ISCC.exe` 在哪里 |
-| LibreOffice 26.8.3 的官方安装包 | 第一次运行时会从官方站点下载（376 MB）到 `%LOCALAPPDATA%\RemotePrint\tools\download\`，之后复用。脚本会核对它的 SHA-256 和固定值一致，不一致就停下来。网络不方便时用 `-LibreOfficeMsi` 指定已经下载好的那一份 |
+| LibreOffice 26.8.3 的官方安装包 | 只在生成完整包时需要。第一次运行时会从官方站点下载（376 MB）到 `%LOCALAPPDATA%\RemotePrint\tools\download\`，之后复用。脚本会核对它的 SHA-256 和固定值一致，不一致就停下来。网络不方便时用 `-LibreOfficeMsi` 指定已经下载好的那一份 |
 
 - 版本号只有一个来源：根目录 `Directory.Build.props` 里的 `<Version>`。程序的文件属性、安装包的文件名和文件属性都取它。
+- 只要客户端和服务端的升级包时加 `-SkipFull`：不生成完整包，也就不需要 LibreOffice 的官方安装包。
 - 只改了安装脚本、想省掉发布这一步时，加 `-SkipPublish`。
-- 安装脚本在 `installer\` 下：`RemotePrint.Server.iss`、`RemotePrint.Client.iss`，两个共用的定义在 `Common.iss`。
+- 安装脚本在 `installer\` 下：`RemotePrint.Server.iss`（两个服务端包共用）、`RemotePrint.Client.iss`，两个共用的定义在 `Common.iss`。
 
 ### 2.2 静默安装和静默卸载
 
-给自动化部署和验收用。两个安装包的用法相同，下面用服务端举例。
+给自动化部署和验收用。三个安装包的用法相同，下面用服务端举例。
 
 ```
 RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=C:\Temp\server-install.log
@@ -57,7 +58,7 @@ RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /
 | `/MERGETASKS="!firewall"` | 在默认选择的基础上增减：`!` 开头表示取消勾选。服务端默认勾选 `firewall`，客户端默认不勾 `autostart`，所以客户端要开启自启用 `/TASKS="autostart"` |
 | `/DELETEDATA=1` | 只用于卸载服务端：连数据目录 `%ProgramData%\RemotePrint` 一起删掉。不给时数据目录保留 |
 
-安装包的退出码：`0` 成功；`10` 文件已经装好，但安装完成后的某一步没有做成（LibreOffice 没装上、Windows 服务没有注册或没有启动、入站规则没有加上），原因在日志里；其它值见 Inno Setup 的说明（`1` 初始化失败，`2` 在安装开始之前取消，`5` 在安装过程中取消）。
+安装包的退出码：`0` 成功；`10` 文件已经装好，但安装完成后的某一步没有做成（完整包里 LibreOffice 没装上、Windows 服务没有注册或没有启动、入站规则没有加上），原因在日志里；`7` 在安装开始之前就停下了，没有改动任何东西，升级包装到了既没有 LibreOffice、也没装过服务端的电脑上时会这样，原因在日志里；其它值见 Inno Setup 的说明（`1` 初始化失败，`2` 在安装开始之前取消，`5` 在安装过程中取消）。
 
 卸载程序默认会把自己复制到临时目录再运行，命令一返回它还在后台继续。脚本里要等它结束的话，加上 `_?="C:\Program Files\RemotePrint\Server"`：卸载程序会原地运行、等它结束，代价是它删不掉自己的两个文件（`unins000.exe`、`unins000.dat`），目录会留着。
 
@@ -65,7 +66,9 @@ RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /
 
 ### 3.1 用安装包安装
 
-双击 `RemotePrint-Server-Setup-<版本>.exe`，按向导走：
+服务端第一次安装用完整包 `RemotePrint-Server-Setup-Full-<版本>.exe`，之后升级用升级包 `RemotePrint-Server-Setup-<版本>.exe`（见 3.2）。两个包装出来的是同一个程序，区别只在带不带 LibreOffice。
+
+双击完整包，按向导走：
 
 1. 欢迎页，然后是安装目录（默认 `C:\Program Files\RemotePrint\Server`）。
 2. 「选择附加任务」：**放行入站端口 53980（TCP）**，默认勾选。不勾的话服务端照常运行，但其它电脑连不上它，要照 3.6 的办法自己加规则。
@@ -78,9 +81,14 @@ RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /
 
 从 zip 包的手工部署换到安装包：服务会重新注册到新的安装目录。以前用 `sc.exe` 在 `binPath` 后面带过的参数（比如 `--data-dir`）会原样保留；旧目录里的文件不会被碰，确认新位置能正常工作之后可以自己删。
 
+升级包的向导和完整包一样，只是不装 LibreOffice。开始之前它会看一眼这台电脑：
+
+- 已经装有 LibreOffice，或者已经装过 RemotePrint 服务端：照常安装。LibreOffice 不动，版本和验证过的不同时只写进日志。
+- 两者都没有：提示没有找到 LibreOffice，然后退出（退出码 `7`），没有改动任何东西。这时改用完整包。
+
 ### 3.2 升级与卸载
 
-**升级**就是在新旧版本上直接运行新版本的安装包（也可以静默安装）：安装程序先停服务、换文件，再重新注册并启动服务。上一次安装时选过的任务项会被记住。数据目录 `%ProgramData%\RemotePrint` 不受影响。
+**升级**用升级包：在新旧版本上直接运行新版本的 `RemotePrint-Server-Setup-<版本>.exe`（也可以静默安装），安装程序先停服务、换文件，再重新注册并启动服务。用完整包升级效果相同，只是要多下载约 360 MB。上一次安装时选过的任务项会被记住。数据目录 `%ProgramData%\RemotePrint` 不受影响。
 
 **卸载**：在「设置 → 应用」里卸载「RemotePrint 服务端」，或者运行安装目录下的 `unins000.exe`。它会停止并删除服务、移除安装程序加的入站规则、删除程序文件。卸载时会问要不要保留数据目录：直接回车是保留；选「否」就连 `%ProgramData%\RemotePrint` 一起删掉，作业记录和设备登记就找不回来了。LibreOffice 是独立的产品，不会被卸载。
 
@@ -126,7 +134,7 @@ RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /
 
 服务端用 LibreOffice 把 Word、Excel 文档转成 PDF。用安装包装服务端时它会一并装上（见 3.1）；用 zip 包手工部署时要自己先装好。服务端不需要安装 Office，客户端电脑上两者都不用装。
 
-- **版本**：验证过的版本是 LibreOffice 26.8.3.1，安装包里带的也是它。LibreOffice 是 Mozilla Public License 2.0 许可的自由软件，许可以及源码的获取方式见仓库根目录的 `THIRD-PARTY-NOTICES.md`，服务端的安装目录里也放了一份。
+- **版本**：验证过的版本是 LibreOffice 26.8.3.1，完整包里带的也是它。LibreOffice 是 Mozilla Public License 2.0 许可的自由软件，许可以及源码的获取方式见仓库根目录的 `THIRD-PARTY-NOTICES.md`，服务端的安装目录里也放了一份。
 - **安装位置**：默认在标准安装位置找，Windows 上是 `%ProgramFiles%\LibreOffice\program\soffice.com`，没有再找 `%ProgramFiles(x86)%` 下的同一位置。装在别处时用 `--libreoffice` 给出主程序的完整路径，例如 `--libreoffice "D:\LibreOffice\program\soffice.com"`。给的是 `soffice.exe` 时，自动改用同目录下的 `soffice.com`。
 - **找不到时**：服务端照常启动，日志里有一行错误。提交 PDF 不受影响；提交 Word、Excel 返回 422 `CONVERSION_FAILED`，原因里写了找过的路径。装好之后不用重启服务，下一次提交就会用上。
 - **字体**：LibreOffice 用服务端上已安装的字体排版。业务模板用到了系统里没有的字体时，要先装到服务端上，否则会被替换成别的字体，版式可能走样。
@@ -210,7 +218,8 @@ RemotePrint.Client.exe --config <配置文件> --no-window [--print-to-file <文
 |---|---|
 | 运行安装包时提示「Windows 已保护你的电脑」或「未知发布者」 | 安装包没有数字签名。确认文件来自 RemotePrint 的正式发布，再点「更多信息 → 仍要运行」 |
 | 安装服务端时装到一半停了，或者静默安装的退出码是 10 | 带 `/LOG=<文件>` 再运行一次，看日志最后几行。常见的是 LibreOffice 没装上（`msiexec` 的退出码在日志里，多半是这台电脑上有另一个安装正在进行）、服务没有注册或没有启动（到「服务」里看 `RemotePrint.Server`，或者看 `%ProgramData%\RemotePrint\logs`） |
-| 机器上已经有别的版本的 LibreOffice | 安装程序不会动它，服务端用的是现有的那一份（装在标准位置时）。转换结果和验证过的版本可能略有差别；要换成 26.8.3，先卸载现有的，再运行一次安装包（会重新安装 LibreOffice） |
+| 运行升级包时提示没有找到 LibreOffice，或者静默安装的退出码是 7 | 这台电脑上没有 LibreOffice，也还没装过 RemotePrint 服务端。升级包不带 LibreOffice，改用完整包 `RemotePrint-Server-Setup-Full-<版本>.exe` |
+| 机器上已经有别的版本的 LibreOffice | 安装程序不会动它，服务端用的是现有的那一份（装在标准位置时）。转换结果和验证过的版本可能略有差别；要换成 26.8.3，先卸载现有的，再运行一次完整包（会重新安装 LibreOffice） |
 | 装完之后别的电脑连不上服务端 | 入站端口放行了没有：`netsh advfirewall firewall show rule name="RemotePrint"`。没有就按 3.6 手工加，或者重新运行安装包并勾上那项 |
 | 想让服务带参数（比如换数据目录） | 安装之后用 `sc.exe config RemotePrint.Server binPath= "\"C:\Program Files\RemotePrint\Server\RemotePrint.Server.exe\" --data-dir D:\RemotePrint\data"` 改。以后升级时安装程序会把这些参数原样带过去 |
 | 提交返回 503 `DEVICE_OFFLINE` | 目标设备 5 秒内没有来领作业：客户端没连上、设备 ID 写错了，或者它正在打印上一个作业。看客户端的状态行和设备列表 |

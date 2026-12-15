@@ -5,7 +5,7 @@
 
 远程打印服务：业务系统提交 Word / Excel 文档或 PDF，连着打印机的那台 Windows 电脑把它打出来。
 
-> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果或者等回调，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF。客户端和服务端各有安装包，服务端的安装包里带着 LibreOffice；进度见[路线图](docs/ROADMAP.md)。
+> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果或者等回调，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF。客户端和服务端都有安装包，服务端分完整包（带 LibreOffice）和升级包（不带）；进度见[路线图](docs/ROADMAP.md)。
 
 ## 解决什么问题
 
@@ -25,19 +25,19 @@
 - **配置简单**：客户端只配服务端地址、显示名称和打印机，带本地测试打印。
 - **文档由服务端转换**：收 PDF、Word（docx）、Excel（xlsx），格式按文件内容识别。Word / Excel 由服务端用 LibreOffice 转成 PDF，业务系统不用自己转；文档内容由业务系统生成，打印服务不管模板。
 - **终态回调**：提交时给出回调地址，作业结束后服务端主动把结果 POST 过去，没投成的按间隔重试，投递情况可以查。
-- **安装包**：客户端和服务端各一个，双击安装。服务端的安装包一并装好 LibreOffice、注册并启动 Windows 服务、放行入站端口；都支持静默安装和静默卸载。
+- **安装包**：客户端一个，服务端两个（完整包带着 LibreOffice，升级包不带），双击安装。服务端的安装程序会注册并启动 Windows 服务、放行入站端口；都支持静默安装和静默卸载。
 
 ## 快速开始
 
-1. 生成安装包（需要 Inno Setup 7，第一次会下载 LibreOffice 的官方安装包，见[运行与部署](docs/DEPLOYMENT.md)）：
+1. 生成安装包（需要 Inno Setup 7；生成完整包时会下载 LibreOffice 的官方安装包，见[运行与部署](docs/DEPLOYMENT.md)）：
 
    ```
    installer\build.ps1
    ```
 
-   产物在 `artifacts\installers\` 下。不方便用安装包时也可以用 zip 包手工部署，做法见部署文档的附录 A。
+   三个安装包都在 `artifacts\installers\` 下。不方便用安装包时也可以用 zip 包手工部署，做法见部署文档的附录 A。
 
-2. 在服务端电脑上运行 `RemotePrint-Server-Setup-<版本>.exe`，按向导走。装完服务已经在运行，默认监听 53980 端口。
+2. 在服务端电脑上运行 `RemotePrint-Server-Setup-Full-<版本>.exe`（完整包，第一次安装用它；以后升级用不带 `-Full` 的升级包），按向导走。装完服务已经在运行，默认监听 53980 端口。
 3. 在连打印机的电脑上运行 `RemotePrint-Client-Setup-<版本>.exe`，装完打开客户端：填服务端地址、选打印机、点「测试打印」，然后保存。
 4. 提交一份文档（PDF、docx、xlsx 都可以）：
 

@@ -49,7 +49,7 @@ PDA 扫描单据条码，业务系统据此生成 Word 或 Excel 单据（也可
 
 - 服务端：设备目录；提交、查询、回调；Word / Excel 文档转 PDF；PDF 直接转发。
 - 客户端：Windows 上的配置界面；PDF 渲染与打印；多份；本地测试打印。
-- 部署：Windows 优先。客户端和服务端各有安装包，服务端的安装包内含 LibreOffice；zip 包手工部署作为备用。
+- 部署：Windows 优先。客户端和服务端都有安装包；服务端的完整包内含 LibreOffice，升级包不带，LibreOffice 不必随每次发版重新分发；zip 包手工部署作为备用。
 
 ### 后续（未排期）
 

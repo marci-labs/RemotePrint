@@ -1,15 +1,17 @@
 ﻿<#
 .SYNOPSIS
-生成 RemotePrint 的两个 Windows 安装包。
+生成 RemotePrint 的三个 Windows 安装包。
 .DESCRIPTION
-发布服务端和客户端，确认 LibreOffice 的官方安装包在本地齐全可用，然后用 Inno Setup 7 编译两个安装脚本。
-产物在仓库根目录的 artifacts\installers 下。
+发布服务端和客户端，然后用 Inno Setup 7 编译安装脚本：客户端一个，服务端两个（完整包带着 LibreOffice，升级包不带）。
+编完整包之前会确认 LibreOffice 的官方安装包在本地齐全可用。产物在仓库根目录的 artifacts\installers 下。
 .PARAMETER Configuration
 发布用的配置，默认 Release。
 .PARAMETER IsccPath
 Inno Setup 的编译器：ISCC.exe 的路径，或者它所在的目录。不给时依次找环境变量 INNO_SETUP_DIR 和几个标准的安装位置。
 .PARAMETER LibreOfficeMsi
 现成的 LibreOffice 官方安装包（x64）。不给时用 %LOCALAPPDATA%\RemotePrint\tools\download 下的缓存，没有就从官方站点下载。
+.PARAMETER SkipFull
+不生成服务端的完整包，只生成客户端和服务端的升级包。这时不需要 LibreOffice 的官方安装包。
 .PARAMETER SkipPublish
 跳过 dotnet publish，直接用 artifacts\installer-stage 里已有的发布结果（只改安装脚本时省时间）。
 .EXAMPLE
@@ -20,6 +22,7 @@ param(
     [string] $Configuration = 'Release',
     [string] $IsccPath = $env:INNO_SETUP_DIR,
     [string] $LibreOfficeMsi = '',
+    [switch] $SkipFull,
     [switch] $SkipPublish
 )
 
@@ -94,7 +97,9 @@ function Find-Compiler([string] $Path) {
 
 $version = Get-Version
 $compiler = Find-Compiler $IsccPath
-$msi = Get-LibreOfficeMsi $LibreOfficeMsi
+# 只有完整包里带着 LibreOffice 的官方安装包；不编完整包就不用准备它
+$msi = ''
+if (-not $SkipFull) { $msi = Get-LibreOfficeMsi $LibreOfficeMsi }
 Write-Host "版本 $version，编译器 $compiler"
 
 if (-not $SkipPublish) {
@@ -106,16 +111,25 @@ foreach ($app in 'server', 'client') {
     if (-not (Test-Path (Join-Path $stage $app))) { throw "$stage\$app 里没有发布结果。去掉 -SkipPublish 重新运行。" }
 }
 New-Item -ItemType Directory -Path $output -Force | Out-Null
+# 上一次为同一个版本生成的安装包先清掉，免得目录里留下和这次参数不符的旧文件
+Get-ChildItem $output -Filter "*-Setup*$version.exe" | Remove-Item -Force
 
-foreach ($script in 'RemotePrint.Server.iss', 'RemotePrint.Client.iss') {
-    $app = if ($script -like 'RemotePrint.Server*') { 'server' } else { 'client' }
-    Write-Host "编译 $script"
-    & $compiler /Q "/DMyAppVersion=$version" "/DPublishDir=$(Join-Path $stage $app)" "/DLibreOfficeVersion=$LibreOfficeVersion" `
-        "/DLibreOfficeMsiName=$LibreOfficeFile" "/DLibreOfficeMsi=$msi" (Join-Path $PSScriptRoot $script)
-    if ($LASTEXITCODE -ne 0) { throw "编译 $script 失败（退出码 $LASTEXITCODE）。" }
+function Invoke-Compiler([string] $Script, [string] $App, [string[]] $Defines) {
+    Write-Host "编译 $Script"
+    $arguments = @("/DMyAppVersion=$version", "/DPublishDir=$(Join-Path $stage $App)") + $Defines
+    & $compiler /Q @arguments (Join-Path $PSScriptRoot $Script)
+    if ($LASTEXITCODE -ne 0) { throw "编译 $Script 失败（退出码 $LASTEXITCODE）。" }
+}
+
+$serverDefines = @("/DLibreOfficeVersion=$LibreOfficeVersion")
+Invoke-Compiler 'RemotePrint.Client.iss' 'client' @()
+Invoke-Compiler 'RemotePrint.Server.iss' 'server' $serverDefines
+if (-not $SkipFull) {
+    $fullDefines = $serverDefines + @("/DFullPackage=1", "/DLibreOfficeMsiName=$LibreOfficeFile", "/DLibreOfficeMsi=$msi")
+    Invoke-Compiler 'RemotePrint.Server.iss' 'server' $fullDefines
 }
 
 Write-Host ''
-Get-ChildItem $output -Filter "*-Setup-$version.exe" | ForEach-Object {
+Get-ChildItem $output -Filter "*-Setup*$version.exe" | Sort-Object Name | ForEach-Object {
     '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB)
 }
