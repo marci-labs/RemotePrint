@@ -86,19 +86,21 @@ netsh advfirewall firewall add rule name="RemotePrint" dir=in action=allow proto
 | `--max-conversions` | CPU 逻辑核心数的一半，最少 2、最多 5 | 同时进行的文档转换数，也是 LibreOffice 配置目录的个数；可以填 1 到 32 |
 | `--conversion-queue` | `00:00:30` | 同时进行的转换已经占满时，提交最多排多久；排不上返回 422 |
 | `--conversion-timeout` | `00:01:00` | 一次文档转换最长多久，到时间结束 LibreOffice 的进程 |
+| `--callback-timeout` | `00:00:10` | 单次回调从发出到收到响应最多等多久，超时算这次投递失败 |
+| `--job-retention` | `7.00:00:00` | 作业记录和它的回调投递记录保留多久，到期由后台清理（1 到 3650 天） |
 
-时间一律写成 `时:分:秒`。参数不合法时服务起不来，原因写在控制台和日志里。
+时间一律写成 `时:分:秒`，带天数的写成 `天.时:分:秒`（`7.00:00:00` 是 7 天）。参数不合法时服务起不来，原因写在控制台和日志里。
 
 ### 3.4 数据与日志
 
 | 位置 | 内容 |
 |---|---|
-| `<数据目录>\remoteprint.db` | 设备登记、作业记录（含每个请求 ID 对应的响应） |
+| `<数据目录>\remoteprint.db` | 设备登记、作业记录（含每个请求 ID 对应的响应）和回调投递记录 |
 | `<数据目录>\libreoffice\profile-1` … | LibreOffice 的配置目录，每个转换并发一个，长期保留；服务启动时补建缺少的 |
 | `<数据目录>\libreoffice\work` | 转换的工作目录：输入、输出和临时文件，用完即删；服务启动时清空 |
 | `<数据目录>\logs\server-yyyyMMdd.log` | 服务端日志，按本机日期一天一个，保留 14 天 |
 
-日志里每个请求一行（方法、路径、状态码、耗时），作业的受理和结束各一行。文档转换每次一行（等待时间、转换时间、用的是哪个配置目录），失败一次一行错误；服务启动时有一行写出 LibreOffice 的位置和实际生效的并发个数，预热每个配置目录各一行。时间都是本机时间。作业记录目前不会自动清理。
+日志里每个请求一行（方法、路径、状态码、耗时），作业的受理和结束各一行。文档转换每次一行（等待时间、转换时间、用的是哪个配置目录），失败一次一行错误；服务启动时有一行写出 LibreOffice 的位置和实际生效的并发个数，预热每个配置目录各一行。回调每次投递一行，成功和失败都记，失败带原因；进死信时记一条错误。时间都是本机时间。作业记录和回调投递记录默认保留 7 天（`--job-retention`），后台每天清理一次过期的。
 
 ### 3.5 LibreOffice 与字体
 
@@ -157,7 +159,7 @@ RemotePrint.Client.exe --config <配置文件> --no-window [--print-to-file <文
    ```
 
 4. 返回 202 和一段 JSON，里面有 `jobId`；打印机出纸。Word、Excel 文档先由服务端转成 PDF，提交比直接给 PDF 多等 2–3 秒（新装好之后的第一次更久）。
-5. 查询结果：`GET http://<服务端地址>:53980/api/jobs/<jobId>`，`state` 是 `Completed`。
+5. 查询结果：`GET http://<服务端地址>:53980/api/jobs/<jobId>`，`state` 是 `Completed`。提交时带上 `callbackUrl` 的话，作业结束后服务端会主动通知，见第 7 章。
 
 提交返回 422 `CONVERSION_FAILED` 说明文档转换没有成功，响应里的 `message` 是原因，见下一章。
 
@@ -168,6 +170,7 @@ RemotePrint.Client.exe --config <配置文件> --no-window [--print-to-file <文
 | 提交返回 503 `DEVICE_OFFLINE` | 目标设备 5 秒内没有来领作业：客户端没连上、设备 ID 写错了，或者它正在打印上一个作业。看客户端的状态行和设备列表 |
 | 提交返回 400 `VALIDATION` | 响应里的 `message` 写了哪个参数不对；请求体必须是 PDF、docx 或 xlsx 文件的内容本身，其它格式（包括旧格式的 doc、xls）不收 |
 | 提交返回 422 `CONVERSION_FAILED` | 文档转换没有成功，`message` 是原因，`jobId` 可以拿去查询作业。找不到 LibreOffice：看启动日志，检查有没有装、位置对不对（3.5）；排队超时：同时提交的文档太多或者机器太慢，调大 `--max-conversions` 或 `--conversion-queue`；转换超时：调大 `--conversion-timeout`；LibreOffice 没有生成 PDF：文档多半是坏的，拿它在服务端上手工转一次确认 |
+| 业务系统没有收到回调 | 按作业查回调情况（第 7 章）：`Pending` 是还在重试，等到 `nextAttemptAt` 再看；`Dead` 是重试完了，`lastError` 是原因，服务端日志里也有。常见的原因：业务系统的地址从服务端这台电脑访问不到、返回的不是 2xx、处理太久超过了 `--callback-timeout` |
 | 打出来的 Word / Excel 版式不对，或者有乱码 | 业务模板用到的字体没有装在服务端上（见 3.5）；表格的列宽不够时内容会被拆行 |
 | 作业是 `Failed` | `error` 里是原因。常见的有「找不到打印机」（打印机被改名或删除，在客户端里重新选一台并保存）、PDF 打不开，以及文档转换失败（见「提交返回 422」那一行） |
 | 作业是 `Expired` | 设备收到作业时已经过了有效期，通常是上一个作业还没打印完；也可能是设备回报的结果没有送到。作业不会补打，需要的话用新的请求 ID 重新提交 |
@@ -175,3 +178,36 @@ RemotePrint.Client.exe --config <配置文件> --no-window [--print-to-file <文
 | 测试打印成功了但没出纸 | 打开打印机的队列窗口看有没有卡住的作业：打印机脱机、缺纸、暂停了 |
 
 两端都有日志，时间都是本机时间，可以直接对着看：服务端 `<数据目录>\logs`，客户端 `%LocalAppData%\RemotePrint\logs`。
+
+## 7. 业务系统接回调
+
+提交时在查询参数里带上 `callbackUrl`，作业结束后服务端会主动把结果 POST 到这个地址，不用按 jobId 轮询：
+
+```
+curl -X POST --data-binary @单据.docx "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=单号-1&callbackUrl=http%3A%2F%2F<业务系统地址>%3A8080%2Fprint%2Fdone"
+```
+
+回调地址是 http 或 https 的完整地址，特殊字符要转义，并且要能从服务端这台电脑访问到。
+
+服务端发来的是一次 POST，`Content-Type` 是 `application/json`，请求体是这个作业的信息，和查询接口 `GET /api/jobs/<jobId>` 的返回是同一个结构：
+
+```json
+{"jobId":"…","requestId":"单号-1","deviceId":"PC1","state":"Completed","copies":1,"createdAt":"…","expiresAt":"…","finishedAt":"…","error":null}
+```
+
+`state` 是 `Completed`、`Failed` 或 `Expired`；失败和过期时 `error` 是原因。
+
+接收方要做到三件事：
+
+- **尽快返回 2xx。** 在 `--callback-timeout`（默认 10 秒）内返回 2xx 算投递成功；其它状态码、超时、连不上都算这次失败，服务端会重试：隔 30 秒、1 分钟、2 分钟、4 分钟各再试一次，一共最多 5 次。处理结果费时间的话，先记下来就返回，放到后台慢慢做。
+- **按 `jobId` 去重。** 接收方处理了、但响应没送回服务端时，同一个作业的回调会再来一次。
+- **不要依赖提交已经返回。** 回调可能比提交接口的响应先到，比如文档转换失败的作业。
+
+没投成的回调可以查：
+
+- `GET http://<服务端地址>:53980/api/jobs/<jobId>/callback`：这个作业的回调情况。`state` 是 `Pending`（还会重试）、`Delivered`（已投）或 `Dead`（重试完都没成功，不再重试）；`attempts` 是已经投的次数，`lastError` 是上一次失败的原因，`nextAttemptAt` 是下一次尝试的时间。提交时没有给回调地址的作业返回 404。
+- `GET http://<服务端地址>:53980/api/callbacks?state=Dead`：列出死信，最近更新的在前，最多 100 条。`state=Pending` 列出还在重试的。
+
+死信不会自动重投，也没有重投的接口。业务系统停机太久漏掉的回调，按自己记下的 jobId 调用查询接口就能拿到结果。
+
+作业记录默认保留 7 天（`--job-retention`），清理之后作业和回调情况都查不到了。

@@ -5,7 +5,7 @@
 
 远程打印服务：业务系统提交 Word / Excel 文档或 PDF，连着打印机的那台 Windows 电脑把它打出来。
 
-> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF（服务端要装 LibreOffice）。终态回调在后续迭代里，见[路线图](docs/ROADMAP.md)。
+> **当前进度**：提交 PDF、Word、Excel 文档，指定的设备打印，查询结果或者等回调，这段链路已经可用。Word / Excel 由服务端用 LibreOffice 转成 PDF（服务端要装 LibreOffice）。安装包在后续迭代里，见[路线图](docs/ROADMAP.md)。
 
 ## 解决什么问题
 
@@ -24,7 +24,7 @@
 - **不保存文档**：文档只在转换和转发期间短暂存在，不留存，客户端也不写临时文件。
 - **配置简单**：客户端只配服务端地址、显示名称和打印机，带本地测试打印。
 - **文档由服务端转换**：收 PDF、Word（docx）、Excel（xlsx），格式按文件内容识别。Word / Excel 由服务端用 LibreOffice 转成 PDF，业务系统不用自己转；文档内容由业务系统生成，打印服务不管模板。
-- **终态回调**（后续迭代）：提交时可以给出回调地址，作业结束后收到结果。
+- **终态回调**：提交时给出回调地址，作业结束后服务端主动把结果 POST 过去，没投成的按间隔重试，投递情况可以查。
 
 ## 快速开始
 
@@ -42,6 +42,8 @@
    ```
    curl -X POST --data-binary @单据.docx "http://<服务端地址>:53980/api/jobs?deviceId=<设备 ID>&requestId=试打-1&copies=1"
    ```
+
+   想让服务端主动通知结果，再加上 `&callbackUrl=<业务系统的地址>`，做法见[运行与部署](docs/DEPLOYMENT.md)第 7 章。
 
 详细的步骤、参数和排障见[运行与部署](docs/DEPLOYMENT.md)，接口见[设计文档](docs/DESIGN.md)第 5 章。
 

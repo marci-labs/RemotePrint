@@ -175,6 +175,12 @@ public sealed class DeviceWorker : IAsyncDisposable
             {
                 using var response = await _http.PostAsJsonAsync(config.ServerUrl + Routes.Report(jobId),
                     new ReportRequest(config.DeviceId, state, error), ClientJsonContext.Default.ReportRequest, _stop.Token);
+                // 作业已经不在了（比如服务端重启过）：重试也不会有结果
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    _log.LogInformation("回报作业 {JobId} 的结果时，服务端已经没有这个作业，不再重试。", jobId);
+                    return;
+                }
                 response.EnsureSuccessStatusCode();
                 return;
             }

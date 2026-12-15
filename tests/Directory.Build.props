@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="$(MSBuildThisFileDirectory)Shared\CallbackSink.cs" Link="Shared\CallbackSink.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Shared\PdfOutline.cs" Link="Shared\PdfOutline.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Shared\SampleDocuments.cs" Link="Shared\SampleDocuments.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Shared\TestSupport.cs" Link="Shared\TestSupport.cs" />

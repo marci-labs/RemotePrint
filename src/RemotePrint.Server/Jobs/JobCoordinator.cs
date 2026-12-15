@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using RemotePrint.Contracts;
+using RemotePrint.Server.Callbacks;
 using RemotePrint.Server.Devices;
 using RemotePrint.Server.Storage;
 
@@ -16,7 +17,13 @@ public enum SubmitOutcome
 public sealed record SubmitResult(SubmitOutcome Outcome, Job? Job = null, JobRow? Existing = null);
 
 /// <summary>受理提交、接收回报、按时间窗口结束作业。作业从受理到结束的规则都在这里。</summary>
-public sealed class JobCoordinator(Store store, DeviceDirectory devices, ServerOptions options, TimeProvider time, ILogger<JobCoordinator> logger)
+public sealed class JobCoordinator(
+    Store store,
+    DeviceDirectory devices,
+    ServerOptions options,
+    TimeProvider time,
+    CallbackDispatcher callbacks,
+    ILogger<JobCoordinator> logger)
 {
     readonly ConcurrentDictionary<string, Job> _active = new(StringComparer.OrdinalIgnoreCase);
 
@@ -89,10 +96,12 @@ public sealed class JobCoordinator(Store store, DeviceDirectory devices, ServerO
             Error = reason,
             Response = JsonSerializer.Serialize(info, Contracts.Json.Context.JobInfo),
         };
-        if (!await store.TryInsertJobAsync(row, ct).ConfigureAwait(false))
+        // 作业一建立就是终态，回调记录和它在同一个事务里写入。回调可能赶在提交接口返回之前就发出去
+        if (!await store.TryInsertJobAsync(row, CallbackRow.For(row, JobState.Failed, reason, at), ct).ConfigureAwait(false))
         {
             return (await store.FindJobByRequestIdAsync(draft.RequestId, ct).ConfigureAwait(false))?.Response;
         }
+        callbacks.Wake();
         return null;
     }
 
@@ -121,7 +130,9 @@ public sealed class JobCoordinator(Store store, DeviceDirectory devices, ServerO
         if (!job.TryFinish(state, error, at)) return false;
         try
         {
-            await store.TryFinishAsync(job.JobId, state, error, at, ct).ConfigureAwait(false);
+            // 终态和它的回调记录在同一个事务里写入，不会出现作业结束了却没有回调记录的情况
+            await store.TryFinishAsync(job.JobId, state, error, at, CallbackRow.For(job.Row, state, error, at), ct).ConfigureAwait(false);
+            callbacks.Wake();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
