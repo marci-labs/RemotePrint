@@ -362,6 +362,14 @@ begin
         ReportProblem(FmtMessage(CustomMessage('LibreOfficeFailed'), [IntToStr(ExitCode)]));
     end;
 #endif
+    // 防回归警示：升级和覆盖安装时服务已经登记过，必须先删掉再创建，否则 sc.exe create 报 1073（服务已存在）、
+    // 安装以退出码 10 结束。服务在复制文件之前（ssInstall）已经停掉；创建时的重试覆盖「待删除标记还没清掉」的那一小段。
+    // 第一次安装之后才走得到这里，非提权运行时 sc.exe 在打开服务管理器那一步就报拒绝访问，开发机上测不出来
+    if ServiceState <> 0 then
+    begin
+      Log('删除已有的服务登记：sc.exe delete ' + ServiceName);
+      RunSystem('sc.exe', 'delete ' + ServiceName, ExitCode);
+    end;
     if not CreateService(ExitCode) then
       ReportProblem(FmtMessage(CustomMessage('ServiceFailed'), [IntToStr(ExitCode)]))
     else
