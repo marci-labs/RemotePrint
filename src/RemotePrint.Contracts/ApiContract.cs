@@ -18,12 +18,14 @@ public static class Routes
 {
     public const string Devices = "/api/devices";
     public const string Jobs = "/api/jobs";
+    public const string Callbacks = "/api/callbacks";
 
     public const string ClientRegister = "/api/client/register";
     public const string ClientPoll = "/api/client/poll";
     public const string ClientJobs = "/api/client/jobs";
 
     public static string Job(string jobId) => $"{Jobs}/{jobId}";
+    public static string JobCallback(string jobId) => $"{Jobs}/{jobId}/callback";
     public static string Report(string jobId) => $"{ClientJobs}/{jobId}/report";
 }
 
@@ -50,7 +52,7 @@ public sealed record DeviceInfo(string DeviceId, string DisplayName);
 
 public sealed record DeviceListResponse(IReadOnlyList<DeviceInfo> Devices);
 
-/// <summary>作业的当前情况。提交、重放、查询返回的都是它。</summary>
+/// <summary>作业的当前情况。提交、重放、查询返回的都是它；回调的请求体也是它。</summary>
 public sealed record JobInfo(
     string JobId,
     string RequestId,
@@ -61,6 +63,27 @@ public sealed record JobInfo(
     DateTimeOffset ExpiresAt,
     DateTimeOffset? FinishedAt,
     string? Error);
+
+/// <summary>回调的投递状态。待投的还会按间隔重试；死信不再重试。</summary>
+public enum CallbackState
+{
+    Pending,
+    Delivered,
+    Dead,
+}
+
+/// <summary>一个作业的回调投递情况。</summary>
+public sealed record CallbackInfo(
+    string JobId,
+    string RequestId,
+    string Url,
+    CallbackState State,
+    int Attempts,
+    DateTimeOffset? NextAttemptAt,
+    string? LastError,
+    DateTimeOffset? DeliveredAt);
+
+public sealed record CallbackListResponse(IReadOnlyList<CallbackInfo> Callbacks);
 
 public sealed record RegisterRequest(string DeviceId, string DisplayName);
 
@@ -104,4 +127,6 @@ public static class Json
 [JsonSerializable(typeof(ReportRequest))]
 [JsonSerializable(typeof(ReportResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(CallbackInfo))]
+[JsonSerializable(typeof(CallbackListResponse))]
 public sealed partial class RemotePrintJsonContext : JsonSerializerContext;

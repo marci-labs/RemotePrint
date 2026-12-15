@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using RemotePrint.Server.Api;
+using RemotePrint.Server.Callbacks;
 using RemotePrint.Server.Conversion;
 using RemotePrint.Server.Devices;
 using RemotePrint.Server.Jobs;
@@ -27,6 +28,8 @@ public static class RemotePrintHost
         ["--max-conversions"] = "Server:Conversion:MaxConversions",
         ["--conversion-queue"] = "Server:Conversion:QueueTimeout",
         ["--conversion-timeout"] = "Server:Conversion:Timeout",
+        ["--callback-timeout"] = "Server:Callback:Timeout",
+        ["--job-retention"] = "Server:JobRetention",
     };
 
     /// <param name="configureServices">追加或者替换容器里的注册，在默认注册之后调用。测试用它换掉 LibreOffice。</param>
@@ -56,6 +59,11 @@ public static class RemotePrintHost
                 $"MaxConversions 取 0（默认）或者 1 到 {ConversionOptions.MaxConversionsLimit}。")
             .Validate(o => o.Conversion.QueueTimeout > TimeSpan.Zero && o.Conversion.Timeout > TimeSpan.Zero,
                 "转换的排队时间和单次转换时间必须是正数。")
+            .Validate(o => o.Callback.Timeout > TimeSpan.Zero && o.Callback.Concurrency >= 1
+                && o.Callback.RetryDelays.Length >= 1 && o.Callback.RetryDelays.All(delay => delay > TimeSpan.Zero),
+                "单次回调的时间、并发个数和重试间隔必须是正数。")
+            .Validate(o => o.JobRetention >= TimeSpan.FromDays(1) && o.JobRetention <= TimeSpan.FromDays(3650),
+                "JobRetention 要在 1 到 3650 天之间。")
             .ValidateOnStart();
         builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<ServerOptions>>().Value);
 
@@ -75,11 +83,18 @@ public static class RemotePrintHost
         builder.Services.AddSingleton<JobCoordinator>();
         builder.Services.AddSingleton<SubmitHandler>();
         builder.Services.AddSingleton<PollHandler>();
-        builder.Services.AddHostedService<MaintenanceService>();
+        builder.Services.AddSingleton<MaintenanceService>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<MaintenanceService>());
         builder.Services.AddSingleton<ILibreOffice>(sp => new LibreOfficeProcess(LibreOfficeLocator.Resolve(
             sp.GetRequiredService<IOptions<ServerOptions>>().Value.Conversion.LibreOfficePath)));
         builder.Services.AddSingleton<DocumentConverter>();
         builder.Services.AddHostedService<ConversionService>();
+        // 单次投递的超时由投递的地方掐断；HTTP 客户端自己的超时只兜底，比它宽一些
+        builder.Services.AddHttpClient(CallbackOptions.HttpClientName)
+            .ConfigureHttpClient((services, client) =>
+                client.Timeout = services.GetRequiredService<ServerOptions>().Callback.Timeout + TimeSpan.FromSeconds(5));
+        builder.Services.AddSingleton<CallbackDispatcher>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<CallbackDispatcher>());
         configureServices?.Invoke(builder.Services);
         // 框架每个请求会写四五条日志，长轮询下太吵；接口层自己每个请求记一行
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);

@@ -32,6 +32,25 @@ public static class ApiEndpoints
             return info is null ? Api.Missing("没有这个作业。") : Results.Json(info, Api.Json);
         });
 
+        app.MapGet(Routes.JobCallback("{jobId}"), async (string jobId, Store store, CancellationToken ct) =>
+        {
+            var row = await store.FindCallbackAsync(jobId, ct);
+            return row is null ? Api.Missing("这个作业没有回调，或者没有这个作业。") : Results.Json(row.ToInfo(), Api.Json);
+        });
+
+        app.MapGet(Routes.Callbacks, async (HttpRequest request, Store store, CancellationToken ct) =>
+        {
+            string? problem = null;
+            var stateText = Api.Single(request.Query, "state", ref problem);
+            if (problem is not null) return Api.Bad(problem);
+            if (stateText is null) return Api.Bad("缺少状态（state）：Dead 或 Pending。");
+            // 已投的不在这里列：那是绝大多数，要查按作业查
+            if (!Enum.TryParse<CallbackState>(stateText, ignoreCase: true, out var state) || state == CallbackState.Delivered)
+                return Api.Bad("状态（state）只能是 Dead 或 Pending。");
+            var rows = await store.ListCallbacksAsync(state, 100, ct);
+            return Results.Json(new CallbackListResponse(rows.Select(row => row.ToInfo()).ToList()), Api.Json);
+        });
+
         app.MapPost(Routes.ClientRegister, async (HttpContext context, DeviceDirectory devices, Store store, TimeProvider time, CancellationToken ct) =>
         {
             var request = await Api.ReadJsonAsync<RegisterRequest>(context, ct);
