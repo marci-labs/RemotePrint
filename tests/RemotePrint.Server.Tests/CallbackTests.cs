@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using RemotePrint.Contracts;
+using RemotePrint.Server.Callbacks;
 using RemotePrint.Server.Conversion;
 using RemotePrint.Server.Maintenance;
 using RemotePrint.Server.Storage;
@@ -359,6 +360,50 @@ public sealed class CallbackTests
         // 投递器发现它们要一点时间，之后第一轮 2 秒、第二轮再 2 秒
         Assert.True(sink.All[5].At - sink.All[0].At < TimeSpan.FromSeconds(8), "6 个回调应该并排投，在 8 秒内都投到。");
         Assert.Equal(jobs.Select(job => job.JobId).Order(), sink.All.Select(c => c.JobId).Order());
+    }
+
+    [Fact]
+    public async Task A_snapshot_taken_before_the_callback_was_delivered_does_not_send_it_again()
+    {
+        var sink = await CallbackSink.StartAsync();
+        await using var receiver = sink;
+        await using var server = await ServerHarness.StartAsync(extraArgs: QuickWindows.Args);
+        var now = DateTimeOffset.UtcNow;
+        var job = NewJob("cb17", now, JobState.Completed, sink.Url);
+        var ct = CancellationToken.None;
+        var store = server.Service<Store>();
+        // 库里这条已经投成了。手上的快照是它还没投的时候读出来的，比如拿着它在排队等名额的这会儿，另一路把它投完了
+        Assert.True(await store.TryInsertJobAsync(job, Delivered(job, now), ct));
+
+        await server.Service<CallbackDispatcher>().DeliverAsync(CallbackRow.For(job, JobState.Completed, null, now)!, ct);
+
+        Assert.Equal(0, sink.Count);
+        var current = await store.FindCallbackAsync(job.JobId, ct);
+        Assert.Equal(CallbackState.Delivered, current!.State);
+        Assert.Equal(1, current.Attempts);
+    }
+
+    [Fact]
+    public async Task A_snapshot_taken_before_the_callback_was_rescheduled_waits_for_the_new_time()
+    {
+        var sink = await CallbackSink.StartAsync();
+        await using var receiver = sink;
+        await using var server = await ServerHarness.StartAsync(extraArgs: QuickWindows.Args);
+        var now = DateTimeOffset.UtcNow;
+        var job = NewJob("cb18", now, JobState.Completed, sink.Url);
+        var ct = CancellationToken.None;
+        var store = server.Service<Store>();
+        // 库里这条投过一次没投成，排到了一小时以后。手上的快照还是它第一次投之前的样子
+        var waiting = CallbackRow.For(job, JobState.Completed, null, now)! with { Attempts = 1, NextAttemptAt = now.AddHours(1), LastError = "接收方返回 HTTP 500" };
+        Assert.True(await store.TryInsertJobAsync(job, waiting, ct));
+
+        await server.Service<CallbackDispatcher>().DeliverAsync(CallbackRow.For(job, JobState.Completed, null, now)!, ct);
+
+        Assert.Equal(0, sink.Count);
+        var current = await store.FindCallbackAsync(job.JobId, ct);
+        Assert.Equal(CallbackState.Pending, current!.State);
+        Assert.Equal(1, current.Attempts);
+        Assert.Equal(now.AddHours(1), current.NextAttemptAt);
     }
 
     [Fact]
