@@ -69,13 +69,17 @@ public sealed class CallbackDispatcher(
         }
     }
 
-    async Task DeliverAsync(CallbackRow row, CancellationToken ct)
+    /// <summary>投一条记录。传进来的可能是排队之前的旧快照，所以真正发之前会重新读库。</summary>
+    internal async Task DeliverAsync(CallbackRow stale, CancellationToken ct)
     {
         try
         {
             await _slots.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                // 防回归警示：传进来的可能是等名额之前的旧快照，这会儿它可能已经投成、或者已经排到了下一次；不重读就会重复投或者提前投
+                var row = await store.FindCallbackAsync(stale.JobId, ct).ConfigureAwait(false);
+                if (row is null || row.State != CallbackState.Pending || row.NextAttemptAt > time.GetUtcNow()) return;
                 var watch = Stopwatch.StartNew();
                 var failure = await SendAsync(row, ct).ConfigureAwait(false);
                 var now = time.GetUtcNow();
@@ -115,11 +119,11 @@ public sealed class CallbackDispatcher(
         catch (Exception ex)
         {
             // 结果没有写回库里：记录还是待投，下一轮会再投一次
-            logger.LogError(ex, "回调 {JobId} 的投递结果没有写进数据库。", row.JobId);
+            logger.LogError(ex, "回调 {JobId} 的投递结果没有写进数据库。", stale.JobId);
         }
         finally
         {
-            _inFlight.TryRemove(row.JobId, out _);
+            _inFlight.TryRemove(stale.JobId, out _);
         }
     }
 
