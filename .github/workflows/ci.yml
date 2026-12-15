@@ -109,6 +109,11 @@ jobs:
       - name: 核对安装包
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\verify.ps1
 
+      # 只有真装才看得出来的问题（服务注册不上、覆盖安装时报服务已存在）：运行器是有管理员权限、用完即弃的
+      # Windows 机器，在上面把服务端升级包静默装一次，核对服务、接口和卸载，再在它上面装一次
+      - name: 真装一次服务端包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\smoke.ps1
+
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
