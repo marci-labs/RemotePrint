@@ -32,6 +32,7 @@ public sealed class DeviceWorker : IAsyncDisposable
     readonly HttpClient _http;
     readonly ILogger _log;
     readonly CancellationTokenSource _stop = new();
+    int _disposed;
     // 每换一次配置就取消一次，把挂在旧服务端上的长轮询叫回来；正在打印的作业不受影响
     CancellationTokenSource _epoch = new();
     Task? _loop;
@@ -223,8 +224,11 @@ public sealed class DeviceWorker : IAsyncDisposable
         _ => ex.Message,
     };
 
+    /// <summary>停止主循环并释放资源。可以重复调用：无界面客户端按 --exit-after 退出时，主程序释放一次，进程退出事件里又释放一次。</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         _stop.Cancel();
         Volatile.Read(ref _epoch).Cancel();
         if (_loop is not null)
