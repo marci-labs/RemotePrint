@@ -1,5 +1,6 @@
-# 日常 CI：push master / PR / 手动触发——dotnet 构建与测试。
+# 日常 CI：push master / PR / 手动触发——dotnet 构建与测试，生成安装包。
 # 「构建与测试」是 master 门禁的必需检查；改它的名字前先改门禁，避免出现无保护的窗口。
+# 「构建安装包」不在门禁里：它红了不挡合并，要靠人看。
 name: ci
 
 on:
@@ -67,3 +68,51 @@ jobs:
         run: dotnet build tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj -c Release --no-restore
       - name: dotnet test
         run: dotnet test tests/RemotePrint.Server.Tests/RemotePrint.Server.Tests.csproj -c Release --no-build --no-restore
+
+  # 三个安装包只能在 Windows 上生成。产物作为这次运行的构建附件上传，保留 14 天；发版工作流建立后复用同样的步骤
+  installers:
+    name: 构建安装包
+    runs-on: windows-latest
+    env:
+      # 官方发布页（github.com/jrsoftware/issrc 的 Release）上该版本的 SHA-256；升级 Inno Setup 时一起换
+      INNO_SETUP_VERSION: '7.1.1'
+      INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: 安装 Inno Setup
+        run: |
+          $tag = 'is-' + ($env:INNO_SETUP_VERSION -replace '\.', '_')
+          $file = 'innosetup-' + $env:INNO_SETUP_VERSION + '-x64.exe'
+          Invoke-WebRequest -Uri ('https://github.com/jrsoftware/issrc/releases/download/' + $tag + '/' + $file) -OutFile $file
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SETUP_SHA256) { throw ('Inno Setup 安装包的 SHA-256 是 ' + $hash + '，和固定值不一致。') }
+          $installer = (Resolve-Path $file).Path
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -PassThru
+          $process.WaitForExit()
+          if ($process.ExitCode -ne 0) { throw ('Inno Setup 安装程序的退出码是 ' + $process.ExitCode + '。') }
+
+      # build.ps1 第一次运行时会从官方站点下载 LibreOffice 的安装包（376 MB）；按脚本的哈希缓存，脚本一改就重新下载
+      - name: 缓存 LibreOffice 的官方安装包
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\RemotePrint\tools\download
+          key: libreoffice-msi-${{ hashFiles('installer/build.ps1') }}
+
+      - name: 生成安装包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+
+      - name: 核对安装包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\verify.ps1
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: artifacts/installers/*.exe
+          if-no-files-found: error
+          retention-days: 14

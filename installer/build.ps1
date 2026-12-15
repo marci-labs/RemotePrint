@@ -13,7 +13,7 @@ Inno Setup 的编译器：ISCC.exe 的路径，或者它所在的目录。不给
 .PARAMETER SkipFull
 不生成服务端的完整包，只生成客户端和服务端的升级包。这时不需要 LibreOffice 的官方安装包。
 .PARAMETER SkipPublish
-跳过 dotnet publish，直接用 artifacts\installer-stage 里已有的发布结果（只改安装脚本时省时间）。
+跳过 dotnet publish，直接用 artifacts\installer-stage 里已有的发布结果（只改安装脚本时省时间）。发布目录里必须是同一个版本的程序，否则构建会停下来。
 .EXAMPLE
 .\installer\build.ps1
 #>
@@ -109,6 +109,18 @@ if (-not $SkipPublish) {
 }
 foreach ($app in 'server', 'client') {
     if (-not (Test-Path (Join-Path $stage $app))) { throw "$stage\$app 里没有发布结果。去掉 -SkipPublish 重新运行。" }
+}
+if ($SkipPublish) {
+    # 跳过发布时，发布目录里可能是别的版本留下的程序：装进安装包就会名不副实，所以先核对文件版本
+    $stagedPrograms = @{ server = 'RemotePrint.Server.exe'; client = 'RemotePrint.Client.exe' }
+    foreach ($staged in $stagedPrograms.GetEnumerator()) {
+        $published = Join-Path (Join-Path $stage $staged.Key) $staged.Value
+        $fileVersion = ''
+        if (Test-Path -LiteralPath $published) { $fileVersion = (Get-Item -LiteralPath $published).VersionInfo.FileVersion }
+        if (($fileVersion -ne $version) -and (-not $fileVersion.StartsWith("$version."))) {
+            throw "$published 的文件版本是「$fileVersion」，和 Directory.Build.props 里的 $version 不一致。去掉 -SkipPublish 重新运行。"
+        }
+    }
 }
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 # 上一次为同一个版本生成的安装包先清掉，免得目录里留下和这次参数不符的旧文件
