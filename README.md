@@ -29,13 +29,13 @@
 
 ## 快速开始
 
-1. 生成安装包（需要 Inno Setup 7；生成完整包时会下载 LibreOffice 的官方安装包，见[运行与部署](docs/DEPLOYMENT.md)）：
+1. 取得安装包：从 [GitHub Release](https://github.com/marci-labs/RemotePrint/releases) 下载三个安装包（`SHA256SUMS.txt` 是它们的校验和）。想自己生成时（需要 Inno Setup 7；生成完整包时会下载 LibreOffice 的官方安装包，见[运行与部署](docs/DEPLOYMENT.md)）：
 
    ```
    installer\build.ps1
    ```
 
-   三个安装包都在 `artifacts\installers\` 下。不想自己生成时，也可以从 GitHub Actions 任一次成功运行的 Artifacts（`installers`，保留 14 天）里取。不方便用安装包时也可以用 zip 包手工部署，做法见部署文档的附录 A。
+   三个安装包都在 `artifacts\installers\` 下。不方便用安装包时也可以用 zip 包手工部署，做法见部署文档的附录 A。
 
 2. 在服务端电脑上运行 `RemotePrint-Server-Setup-Full-<版本>.exe`（完整包，第一次安装用它；以后升级用不带 `-Full` 的升级包），按向导走。装完服务已经在运行，默认监听 53980 端口。
 3. 在连打印机的电脑上运行 `RemotePrint-Client-Setup-<版本>.exe`，装完打开客户端：填服务端地址、选打印机、点「测试打印」，然后保存。
