@@ -470,7 +470,7 @@ begin
   if LogFile <> '' then
     Params := Params + ' /LOG="' + ChangeFileExt(LogFile, '') + '-relaunch.log"';
   // 重新启动的那个接手；万一启动不了就在本进程里照旧继续，那时还会看到安装程序自带的确认框
-  if Exec(ExpandConstant('{uninstlexe}'), Params, '', SW_SHOWNORMAL, ewNoWait, ExitCode) then
+  if Exec(ExpandConstant('{uninstallexe}'), Params, '', SW_SHOWNORMAL, ewNoWait, ExitCode) then
     Result := False;
 end;
 
