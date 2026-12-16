@@ -1,0 +1,78 @@
+# 发布：推送 v* 标签后，构建三个安装包、核对、真装一次服务端包，然后发布到 GitHub Release。
+# 版本号只有一个来源（Directory.Build.props）：标签和它不一致，或者 CHANGELOG 里还没有这个版本的段落，就直接失败。
+# 推标签之前先合并发版记账的改动（版本、路线图、CHANGELOG）。
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  INNO_SETUP_VERSION: '7.1.1'
+  INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+
+jobs:
+  release:
+    name: 构建并发布
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # 标签指向的提交要自己通过构建和测试，不看别的运行的结果
+      - name: dotnet restore
+        run: dotnet restore RemotePrint.slnx
+      - name: dotnet build
+        run: dotnet build RemotePrint.slnx -c Release --no-restore
+      - name: dotnet test
+        run: dotnet test RemotePrint.slnx -c Release --no-build --no-restore
+
+      - name: 安装 Inno Setup
+        run: |
+          $tag = 'is-' + ($env:INNO_SETUP_VERSION -replace '\.', '_')
+          $file = 'innosetup-' + $env:INNO_SETUP_VERSION + '-x64.exe'
+          Invoke-WebRequest -Uri ('https://github.com/jrsoftware/issrc/releases/download/' + $tag + '/' + $file) -OutFile $file
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SETUP_SHA256) { throw ('Inno Setup 安装包的 SHA-256 是 ' + $hash + '，和固定值不一致。') }
+          $installer = (Resolve-Path $file).Path
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -PassThru
+          $process.WaitForExit()
+          if ($process.ExitCode -ne 0) { throw ('Inno Setup 安装程序的退出码是 ' + $process.ExitCode + '。') }
+
+      - name: 缓存 LibreOffice 的官方安装包
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\RemotePrint\tools\download
+          key: libreoffice-msi-${{ hashFiles('installer/build.ps1') }}
+
+      - name: 生成安装包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+
+      - name: 核对安装包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\verify.ps1
+
+      # 发出去的包必须真装得上：在用完即弃的 Windows 运行器上把服务端升级包静默装一次、再装一次、卸载
+      - name: 真装一次服务端包
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\smoke.ps1
+
+      # 核对标签和版本号一致、CHANGELOG 里有这个版本的段落，并生成校验和文件和发布说明
+      - name: 发布前的核对和整理
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\release.ps1 -Tag $env:GITHUB_REF_NAME -Installers artifacts\installers -OutDir artifacts\release
+
+      - name: 发布到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          $files = @(Get-ChildItem artifacts\installers\*.exe | ForEach-Object { $_.FullName }) + @(Resolve-Path artifacts\release\SHA256SUMS.txt | ForEach-Object { $_.Path })
+          gh release create $env:TAG @files --verify-tag --title "RemotePrint $version" --notes-file artifacts\release\release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw ('gh release create 的退出码是 ' + $LASTEXITCODE + '。') }
