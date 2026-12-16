@@ -106,6 +106,7 @@ const
   // sc.exe 报告的服务状态：1 已停止，4 正在运行
   ServiceStopped = 1;
   ServiceRunning = 4;
+  BM_CLICK = $00F5;
 
 var
   ServiceArguments: string;      // 上一次注册服务时在程序路径后面带的参数，重新注册时原样带回去
@@ -334,9 +335,10 @@ begin
       WithoutLibreOffice := True
     else
     begin
-      // 选「否」就是不想装：关掉向导。只返回字符串的话，Inno Setup 会停在本页等人点「取消」
       Log('没有继续安装：向导结束，没有改动任何东西');
-      WizardForm.Close;
+      // 选「否」就是不想装。只返回字符串的话，Inno Setup 会停在本页等人点「取消」；在准备页上点「取消」不会再提问，
+      // 退出码是 7，所以等本函数返回、页面切过去之后替使用者点一下（消息排队后才处理）
+      PostMessage(WizardForm.CancelButton.Handle, BM_CLICK, 0, 0);
       Result := CustomMessage('InstallAborted');
     end;
   end;
