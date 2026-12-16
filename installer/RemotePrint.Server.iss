@@ -72,7 +72,10 @@ chinesesimplified.NoLibreOffice=这台电脑上没有找到 LibreOffice。%n%n�
 chinesesimplified.ServiceFailed=Windows 服务没有注册成功（退出码 %1）。请用 /LOG 参数重新运行一次，把日志发给维护人员。
 chinesesimplified.ServiceNotRunning=服务 %1 没有在 30 秒内启动。到 Windows 的「服务」里查看它的状态，或者看 %2 下的日志。
 chinesesimplified.FirewallFailed=入站规则没有加成功（退出码 %1）。其它电脑会连不上服务端，请手工放行 TCP 端口 53980（见部署文档）。
-chinesesimplified.RemoveDataDir=要不要保留数据目录？%n%n%1%n%n里面有作业记录和设备登记。选「否」会把它一并删除，删掉之后这些记录就找不回来了。
+chinesesimplified.UninstallTitle=卸载 %1
+chinesesimplified.RemoveDataDir=数据目录 %1%n%n里面有作业记录和设备登记。不保留的话会连同它一起删除，删掉之后这些记录就找不回来了。
+chinesesimplified.KeepDataDir=保留数据目录（作业记录和设备登记）(&K)
+chinesesimplified.UninstallNow=卸载(&U)
 
 [Tasks]
 Name: "firewall"; Description: "{cm:FirewallTask}"; GroupDescription: "{cm:OtherTasks}"
@@ -399,16 +402,76 @@ begin
     Result := 0;
 end;
 
-// 卸载一开始就读下防火墙规则是不是安装程序加的：[Registry] 的清理会把记着这件事的键删掉
+// 卸载一开始就读下防火墙规则是不是安装程序加的：[Registry] 的清理会把记着这件事的键删掉。
+// 静默卸载用 /DELETEDATA=1 表示连数据目录一起删，不问。界面卸载时机器上有数据目录才问，只问一次：一个带
+// 「保留数据目录」复选框的小窗，默认不勾（也就是默认删除）。这之后安装程序还会弹它自带的「确认要移除」和
+// 最后的提示，所以点「卸载」之后改用 /SILENT 重新启动一次卸载程序（只剩进度窗口），选择用 /DELETEDATA 带过去
 function InitializeUninstall: Boolean;
+var
+  DataDir, Params, LogFile: string;
+  Form: TSetupForm;
+  Text: TNewStaticText;
+  KeepDataBox: TNewCheckBox;
+  UninstallButton, CancelButton: TNewButton;
+  ExitCode: Integer;
 begin
   Result := True;
   FirewallRuleIsOurs := RegValueExists(HKLM, SettingsKey, 'FirewallRule');
-  // 静默卸载用 /DELETEDATA=1 表示连数据目录一起删；界面卸载时问一次，直接回车是保留
   RemoveData := ExpandConstant('{param:DELETEDATA|0}') = '1';
-  if not UninstallSilent and DirExists(ExpandConstant('{commonappdata}\RemotePrint')) then
-    RemoveData := MsgBox(FmtMessage(CustomMessage('RemoveDataDir'), [ExpandConstant('{commonappdata}\RemotePrint')]),
-      mbConfirmation, MB_YESNO) = IDNO;
+  DataDir := ExpandConstant('{commonappdata}\RemotePrint');
+  if UninstallSilent or RemoveData or not DirExists(DataDir) then
+    Exit;
+  Form := CreateCustomForm(420, 160, True, True);
+  try
+    Form.Caption := FmtMessage(CustomMessage('UninstallTitle'), ['{#MyAppName} 服务端']);
+    Text := TNewStaticText.Create(Form);
+    Text.Parent := Form;
+    Text.SetBounds(ScaleX(16), ScaleY(14), ScaleX(388), ScaleY(72));
+    Text.AutoSize := False;
+    Text.WordWrap := True;
+    Text.Caption := FmtMessage(CustomMessage('RemoveDataDir'), [DataDir]);
+    KeepDataBox := TNewCheckBox.Create(Form);
+    KeepDataBox.Parent := Form;
+    KeepDataBox.SetBounds(ScaleX(16), ScaleY(92), ScaleX(388), ScaleY(20));
+    KeepDataBox.Caption := CustomMessage('KeepDataDir');
+    UninstallButton := TNewButton.Create(Form);
+    UninstallButton.Parent := Form;
+    UninstallButton.SetBounds(ScaleX(222), ScaleY(120), ScaleX(90), ScaleY(27));
+    UninstallButton.Caption := CustomMessage('UninstallNow');
+    UninstallButton.ModalResult := mrOk;
+    UninstallButton.Default := True;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.SetBounds(ScaleX(316), ScaleY(120), ScaleX(90), ScaleY(27));
+    CancelButton.Caption := SetupMessage(msgButtonCancel);
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    Form.ActiveControl := KeepDataBox;
+    if Form.ShowModal <> mrOk then
+    begin
+      Log('取消卸载');
+      Result := False;
+      Exit;
+    end;
+    RemoveData := not KeepDataBox.Checked;
+  finally
+    Form.Free;
+  end;
+  Params := '/SILENT /SUPPRESSMSGBOXES /NORESTART';
+  if RemoveData then
+  begin
+    Log('界面卸载：连数据目录一起删除');
+    Params := Params + ' /DELETEDATA=1';
+  end
+  else
+    Log('界面卸载：保留数据目录');
+  // 接手的那个不能和本进程写同一个日志文件，所以另起一个名字
+  LogFile := ExpandConstant('{param:LOG|}');
+  if LogFile <> '' then
+    Params := Params + ' /LOG="' + ChangeFileExt(LogFile, '') + '-relaunch.log"';
+  // 重新启动的那个接手；万一启动不了就在本进程里照旧继续，那时还会看到安装程序自带的确认框
+  if Exec(ExpandConstant('{uninstallexe}'), Params, '', SW_SHOWNORMAL, ewNoWait, ExitCode) then
+    Result := False;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
