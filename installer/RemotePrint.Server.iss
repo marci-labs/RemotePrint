@@ -64,7 +64,6 @@ chinesesimplified.FirewallTask=放行入站端口 53980（TCP）(&F)
 chinesesimplified.FirewallTaskNote=不勾选的话服务端照常运行，但其它电脑连不上它，要手工放行端口（见部署文档）。
 chinesesimplified.InstallAborted=安装已取消，没有改动任何东西。
 #ifdef FullPackage
-chinesesimplified.LibreOfficeDiffers=这台电脑上已经装有 LibreOffice %1，验证过的版本是 %2。%n%n安装程序不会改动现有的 LibreOffice，服务端会用它来转换 Word 和 Excel 文档；版本不同时转换结果可能略有差别。%n%n要换成验证过的版本，请先卸载现有的 LibreOffice，再运行本安装程序。%n%n继续安装吗？
 chinesesimplified.InstallingLibreOffice=正在安装 LibreOffice %1，需要一两分钟……
 chinesesimplified.LibreOfficeFailed=LibreOffice 没有安装成功（msiexec 的退出码是 %1）。服务端可以先处理 PDF；Word 和 Excel 文档要等 LibreOffice 装好之后才行。详见安装日志。
 #else
@@ -316,15 +315,10 @@ begin
   NeedsLibreOffice := Installed = '';
   if NeedsLibreOffice then
     Log('没有找到 LibreOffice，将安装随包的 {#LibreOfficeVersion}')
+  else if Pos('{#LibreOfficeVersion}', Installed) = 1 then
+    Log('找到 LibreOffice ' + Installed + '，验证过的版本是 {#LibreOfficeVersion}')
   else
-    Log('找到 LibreOffice ' + Installed + '，验证过的版本是 {#LibreOfficeVersion}');
-  if (Installed <> '') and (Pos('{#LibreOfficeVersion}', Installed) <> 1) then
-  begin
-    // 静默安装时没有人可以问，只记日志，照常继续
-    if not WizardSilent and (MsgBox(FmtMessage(CustomMessage('LibreOfficeDiffers'), [Installed, '{#LibreOfficeVersion}']),
-      mbConfirmation, MB_YESNO) = IDNO) then
-      Result := CustomMessage('InstallAborted');
-  end;
+    Log('找到 LibreOffice ' + Installed + '，和验证过的版本 {#LibreOfficeVersion} 不同：不改动它，服务端会用它来转换 Word 和 Excel 文档，转换结果可能略有差别');
 #else
   // 升级包不带 LibreOffice，装到没有它的电脑上时服务端只能处理 PDF。全新安装要让人知道这件事；
   // 已经装过服务端的按升级处理，只记日志（那台机器可能是用 --libreoffice 指定了装在别处的 LibreOffice）
