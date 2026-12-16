@@ -333,7 +333,12 @@ begin
     if WizardSilent or (MsgBox(FmtMessage(CustomMessage('NoLibreOffice'), ['{#MyAppVersion}']), mbConfirmation, MB_YESNO) = IDYES) then
       WithoutLibreOffice := True
     else
+    begin
+      // 选「否」就是不想装：关掉向导。只返回字符串的话，Inno Setup 会停在本页等人点「取消」
+      Log('没有继续安装：向导结束，没有改动任何东西');
+      WizardForm.Close;
       Result := CustomMessage('InstallAborted');
+    end;
   end;
 #endif
 end;
