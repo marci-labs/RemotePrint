@@ -46,7 +46,8 @@ chinesesimplified.AutostartTask=登录时自动启动客户端(&A)
 chinesesimplified.LaunchClient=启动 RemotePrint 客户端(&L)
 
 [Tasks]
-Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OtherTasks}"; Flags: unchecked
+; 默认勾选：装客户端的电脑就是负责打印的那一台，不自启就不会领作业；不想要的在向导里取消勾选
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OtherTasks}"
 
 [Files]
 ; 发布产物里带着调试符号（.pdb），不装到现场去
@@ -60,3 +61,14 @@ Name: "{userstartup}\{cm:ClientShortcut}"; Filename: "{app}\{#ClientExe}"; Tasks
 [Run]
 ; 安装程序是提权运行的；用最初启动它的那个普通用户身份打开客户端，否则客户端会以管理员身份运行
 Filename: "{app}\{#ClientExe}"; Description: "{cm:LaunchClient}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
+[Code]
+// 覆盖安装只加不减：任务项这次没勾的时候，上一次放进「启动」文件夹的快捷方式不会自己消失，不删掉的话
+// 取消勾选之后客户端照样自启
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep <> ssPostInstall) or WizardIsTaskSelected('autostart') then
+    Exit;
+  if DeleteFile(ExpandConstant('{userstartup}\{cm:ClientShortcut}.lnk')) then
+    Log('任务项没有勾选：删掉上一次装的自启快捷方式');
+end;
