@@ -56,7 +56,7 @@ RemotePrint-Server-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /
 | `/LOG=<文件>` | 把安装过程的详细日志写到这个文件，排查问题时用 |
 | `/DIR="<目录>"` | 换一个安装目录。默认是 `C:\Program Files\RemotePrint\Server`（客户端是 `…\RemotePrint\Client`） |
 | `/TASKS="firewall"` | 只选指定的任务项。服务端的任务项是 `firewall`（放行入站端口 53980），客户端是 `autostart`（登录时自动启动） |
-| `/MERGETASKS="!firewall"` | 在默认选择的基础上增减：`!` 开头表示取消勾选。服务端默认勾选 `firewall`，客户端默认不勾 `autostart`，所以客户端要开启自启用 `/TASKS="autostart"` |
+| `/MERGETASKS="!firewall"` | 在默认选择的基础上增减：`!` 开头表示取消勾选。服务端默认勾选 `firewall`，客户端默认勾选 `autostart`；不要自启就用 `/MERGETASKS="!autostart"`。升级和覆盖安装沿用上一次的选择 |
 | `/DELETEDATA=1` | 只用于卸载服务端：连数据目录 `%ProgramData%\RemotePrint` 一起删掉。不给时数据目录保留 |
 
 安装包的退出码：`0` 成功；`10` 文件已经装好，但安装完成后的某一步没有做成（完整包里 LibreOffice 没装上、Windows 服务没有注册或没有启动、入站规则没有加上），原因在日志里；`11` 只会出现在升级包上：装好了、服务在运行，但这台电脑上没有 LibreOffice，服务端只能处理 PDF（见 3.1）；其它值见 Inno Setup 的说明（`1` 初始化失败，`2` 在安装开始之前取消，`5` 在安装过程中取消，`7` 升级包的向导提示没有找到 LibreOffice 时选了「否」：向导随即结束，什么都没有装）。
@@ -159,7 +159,7 @@ netsh advfirewall firewall add rule name="RemotePrint" dir=in action=allow proto
 
 双击 `RemotePrint-Client-Setup-<版本>.exe`，按向导走。默认装到 `C:\Program Files\RemotePrint\Client`。
 
-- **「选择附加任务」里的「登录时自动启动客户端」默认不勾选。** 勾选之后，快捷方式会放进**运行安装程序的那个用户**的「启动」文件夹：只有这个用户登录时客户端会自动启动，启动后设置窗口会打开，关掉窗口就是退出客户端。别的用户登录不受影响。这一点只对「谁安装、谁使用」的情况成立：如果安装时用的是别人的管理员账号，快捷方式会进到那个账号的启动文件夹里，这时请取消勾选，装好后在需要的位置自己放一个快捷方式。
+- **「选择附加任务」里的「登录时自动启动客户端」默认勾选**，不想要就取消勾选。勾选时，快捷方式会放进**运行安装程序的那个用户**的「启动」文件夹：只有这个用户登录时客户端会自动启动，启动后设置窗口会打开，关掉窗口就是退出客户端。别的用户登录不受影响。这一点只对「谁安装、谁使用」的情况成立：如果安装时用的是别人的管理员账号，快捷方式会进到那个账号的启动文件夹里，这时请取消勾选，装好后在需要的位置自己放一个快捷方式。
 - 最后一页的「启动 RemotePrint 客户端」默认勾选，点「完成」后直接打开设置窗口；不想马上打开就先取消勾选。
 - 开始菜单的「RemotePrint」组里有「RemotePrint 客户端」和「卸载 RemotePrint 客户端」。
 - **升级**：直接运行新版本的安装包。客户端正在运行时，安装程序会请你先把它关掉。

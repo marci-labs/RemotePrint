@@ -46,7 +46,8 @@ chinesesimplified.AutostartTask=登录时自动启动客户端(&A)
 chinesesimplified.LaunchClient=启动 RemotePrint 客户端(&L)
 
 [Tasks]
-Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OtherTasks}"; Flags: unchecked
+; 默认勾选：装客户端的电脑就是负责打印的那一台，不自启就不会领作业；不想要的在向导里取消勾选
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OtherTasks}"
 
 [Files]
 ; 发布产物里带着调试符号（.pdb），不装到现场去
