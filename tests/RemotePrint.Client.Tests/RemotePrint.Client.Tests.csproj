@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\RemotePrint.Client.Core\RemotePrint.Client.Core.csproj" />
+    <!-- 进程级的用例要启动客户端程序本身：引用它，构建时把程序带进测试的输出目录 -->
+    <ProjectReference Include="..\..\src\RemotePrint.Client\RemotePrint.Client.csproj" />
     <ProjectReference Include="..\..\src\RemotePrint.Contracts\RemotePrint.Contracts.csproj" />
     <ProjectReference Include="..\..\src\RemotePrint.Server\RemotePrint.Server.csproj" />
   </ItemGroup>
