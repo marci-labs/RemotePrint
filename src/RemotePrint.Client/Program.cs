@@ -1,4 +1,5 @@
 using System.Drawing.Printing;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -9,7 +10,7 @@ using RemotePrint.Logging;
 var options = LaunchOptions.Parse(args);
 if (options is null)
 {
-    Win.MessageBoxW(0, "用法：RemotePrint.Client [--config <配置文件>] [--no-window] [--exit-after <秒>] [--print-to-file <文件>]", "RemotePrint 客户端", 0x30);
+    Win.MessageBoxW(0, "用法：RemotePrint.Client [--config <配置文件>] [--hidden | --no-window] [--exit-after <秒>] [--print-to-file <文件>]", "RemotePrint 客户端", 0x30);
     return 2;
 }
 
@@ -17,12 +18,15 @@ if (options is null)
 using var single = new Mutex(true, @"Local\RemotePrint.Client", out var firstInstance);
 if (!firstInstance)
 {
-    Win.MessageBoxW(0, "RemotePrint 客户端已经在运行。", "RemotePrint 客户端", 0x40);
+    // 已经有客户端在运行：使用者多半是想改配置，请它打开设置窗口。无界面运行的那个没有托盘，才提示一句
+    if (!TrayIcon.RequestShowSettings())
+        Win.MessageBoxW(0, "RemotePrint 客户端已经在运行。", "RemotePrint 客户端", 0x40);
     return 0;
 }
 
 using var logging = LoggerFactory.Create(factory =>
     factory.AddProvider(new FileLoggerProvider(Path.Combine(ClientConfigStore.DefaultDirectory, "logs"), "client", TimeProvider.System)));
+var log = logging.CreateLogger("RemotePrint.Client");
 var configPath = options.ConfigPath ?? ClientConfigStore.DefaultPath;
 var config = ClientConfigStore.Load(configPath);
 await using var worker = new DeviceWorker(() => Volatile.Read(ref config), logging, options.PrintToFile);
@@ -38,41 +42,65 @@ if (options.NoWindow)
     return 0;
 }
 
-// 换成新的配置对象并通知主循环：它会把挂在旧服务端上的等待撤掉，按新配置重新登记
-new SettingsWindow(configPath, () => Volatile.Read(ref config), value =>
+// 带界面运行：常驻的是托盘图标，设置窗口按需打开，关掉只是收起
+using var tray = new TrayIcon(worker, logging.CreateLogger<TrayIcon>());
+SettingsWindow? settings = null;
+tray.OpenSettings += () =>
 {
-    Volatile.Write(ref config, value);
-    worker.ConfigChanged();
-}, worker).Run();
+    if (settings is not null)
+    {
+        settings.Activate();
+        return;
+    }
+    // 换成新的配置对象并通知主循环：它会把挂在旧服务端上的等待撤掉，按新配置重新登记
+    settings = new SettingsWindow(configPath, () => Volatile.Read(ref config), value =>
+    {
+        Volatile.Write(ref config, value);
+        worker.ConfigChanged();
+    }, worker, () => settings = null);
+    settings.Show();
+};
+// 隐藏启动（登录自启）时配置还不完整：客户端连不上服务端，得让人看见窗口
+if (!options.Hidden || !config.IsComplete) tray.Open();
+log.LogInformation("客户端启动：{Mode}。", options.Hidden ? "隐藏在通知区域" : "带设置窗口");
+tray.Run(() => settings?.Handle ?? 0);
+log.LogInformation("客户端已退出。");
 return 0;
 
-sealed record LaunchOptions(string? ConfigPath, bool NoWindow, TimeSpan ExitAfter, string? PrintToFile)
+sealed record LaunchOptions(string? ConfigPath, bool NoWindow, bool Hidden, TimeSpan ExitAfter, string? PrintToFile)
 {
+    /// <summary>解析启动参数。参数不对（缺值、不是数字、不认识）时返回 null，由调用方提示用法。</summary>
     public static LaunchOptions? Parse(string[] args)
     {
         string? configPath = null;
         string? printToFile = null;
         var noWindow = false;
+        var hidden = false;
         var exitAfter = TimeSpan.Zero;
         for (var i = 0; i < args.Length; i++)
         {
-            var value = i + 1 < args.Length ? args[++i] : throw new ArgumentException($"参数 {args[i]} 缺少值。");
-            switch (args[i - 1])
+            switch (args[i])
             {
-                case "--config": configPath = value; break;
-                case "--no-window": noWindow = true; i--; break;
-                case "--print-to-file": printToFile = value; break;
-                case "--exit-after" when double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds):
+                case "--config" or "--print-to-file" or "--exit-after" when i + 1 >= args.Length:
+                    return null;
+                case "--config": configPath = args[++i]; break;
+                case "--print-to-file": printToFile = args[++i]; break;
+                case "--exit-after":
+                    if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)) return null;
                     exitAfter = TimeSpan.FromSeconds(seconds);
                     break;
+                case "--no-window": noWindow = true; break;
+                case "--hidden": hidden = true; break;
                 default: return null;
             }
         }
-        return new LaunchOptions(configPath, noWindow, exitAfter, printToFile);
+        // 无界面和托盘二选一
+        if (noWindow && hidden) return null;
+        return new LaunchOptions(configPath, noWindow, hidden, exitAfter, printToFile);
     }
 }
 
-/// <summary>设置窗口：填服务端地址和显示名称、选打印机、测试打印，并显示客户端当前的状态。</summary>
+/// <summary>设置窗口：填服务端地址和显示名称、选打印机、测试打印，并显示客户端当前的状态。关掉窗口只是把它收起，客户端继续在通知区域运行。</summary>
 sealed class SettingsWindow
 {
     const uint Child = 0x40000000, Visible = 0x10000000, TabStop = 0x00010000, Border = 0x00800000, VScroll = 0x00200000, ReadOnly = 0x00000800;
@@ -85,22 +113,26 @@ sealed class SettingsWindow
 
     static readonly Win.WndProc Procedure = WindowProcedure; // 系统会反复回调，必须保持存活
     static SettingsWindow? _open;
+    static int _classRegistered;
 
     readonly string _configPath;
     readonly Func<ClientConfig> _current;
     readonly Action<ClientConfig> _replace;
     readonly DeviceWorker _worker;
+    readonly Action _onClosed;
     readonly double _scale;
     readonly nint _font;
     nint _window;
     string _lastStatus = "";
 
-    public SettingsWindow(string configPath, Func<ClientConfig> current, Action<ClientConfig> replace, DeviceWorker worker)
+    /// <param name="onClosed">窗口被关掉（收起）之后调用，在界面线程上。</param>
+    public SettingsWindow(string configPath, Func<ClientConfig> current, Action<ClientConfig> replace, DeviceWorker worker, Action onClosed)
     {
         _configPath = configPath;
         _current = current;
         _replace = replace;
         _worker = worker;
+        _onClosed = onClosed;
         _scale = Win.GetDpiForSystem() / 96.0;
 
         // 用系统界面的默认字体，而不是控件自带的点阵字体
@@ -109,21 +141,31 @@ sealed class SettingsWindow
         _font = Win.CreateFontIndirectW(ref metrics.lfMessageFont);
     }
 
-    public void Run()
+    /// <summary>窗口句柄；窗口已经关掉之后是 0。</summary>
+    public nint Handle => _window;
+
+    public void Show()
     {
         var config = _current();
         nint instance = Win.GetModuleHandleW(null);
-        var windowClass = new Win.WNDCLASSEX
+        // 窗口类只登记一次：之后每次打开都重新建窗口，显示的是最近保存的配置和当前的打印机列表
+        if (Interlocked.Exchange(ref _classRegistered, 1) == 0)
         {
-            cbSize = (uint)Marshal.SizeOf<Win.WNDCLASSEX>(),
-            lpfnWndProc = Procedure,
-            hInstance = instance,
-            hIcon = Win.LoadIconW(0, 32512),
-            hCursor = Win.LoadCursorW(0, 32512),
-            hbrBackground = 16, // 系统的窗口底色
-            lpszClassName = "RemotePrintSettings",
-        };
-        Win.RegisterClassExW(ref windowClass);
+            using var large = TrayIcon.LoadIcon("tray-connected.ico", Win.GetSystemMetrics(TrayIcon.LargeIconMetric));
+            using var small = TrayIcon.LoadIcon("tray-connected.ico", Win.GetSystemMetrics(TrayIcon.SmallIconMetric));
+            var windowClass = new Win.WNDCLASSEX
+            {
+                cbSize = (uint)Marshal.SizeOf<Win.WNDCLASSEX>(),
+                lpfnWndProc = Procedure,
+                hInstance = instance,
+                hIcon = large.Handle,
+                hCursor = Win.LoadCursorW(0, 32512),
+                hbrBackground = 16, // 系统的窗口底色
+                lpszClassName = "RemotePrintSettings",
+                hIconSm = small.Handle,
+            };
+            Win.RegisterClassExW(ref windowClass);
+        }
 
         const uint style = 0x00CA0000; // 标题栏、关闭按钮、最小化按钮，不可拉伸
         const uint exStyle = 0x00010000; // Tab 键在控件之间切换
@@ -155,23 +197,19 @@ sealed class SettingsWindow
         Add(_window, "EDIT", config.DeviceId, Border | 0x80 | ReadOnly, IdDevice, 104, 170, 300, 24);
         Add(_window, "BUTTON", "测试打印", TabStop, IdTest, 20, 212, 110, 30);
         Add(_window, "BUTTON", "保存", TabStop, Save, 326, 212, 78, 30);
-        Add(_window, "STATIC", "设备 ID 取自电脑名。关闭本窗口会退出客户端。", 0, 0, 20, 262, 384, 20);
+        Add(_window, "STATIC", "设备 ID 取自电脑名。关掉窗口后客户端在托盘里继续运行。", 0, 0, 20, 262, 384, 20);
 
         Win.ShowWindow(_window, 5);
         Win.UpdateWindow(_window);
         Win.SetTimer(_window, StatusTimer, 500, 0);
         RefreshStatus();
+    }
 
-        while (Win.GetMessageW(out var message, 0, 0, 0) > 0)
-        {
-            // 对话框式的键盘处理：Tab 切换控件，回车触发保存，Esc 关闭窗口
-            if (!Win.IsDialogMessageW(_window, ref message))
-            {
-                Win.TranslateMessage(ref message);
-                Win.DispatchMessageW(ref message);
-            }
-        }
-        Win.DeleteObject(_font);
+    /// <summary>窗口已经开着时把它拿到前面；最小化着的先还原。</summary>
+    public void Activate()
+    {
+        Win.ShowWindow(_window, 9);
+        Win.SetForegroundWindow(_window);
     }
 
     nint Add(nint parent, string className, string text, uint style, int id, int x, int y, int width, int height)
@@ -315,7 +353,11 @@ sealed class SettingsWindow
                 return 0;
             case Destroy:
                 Win.KillTimer(window, StatusTimer);
-                Win.PostQuitMessage(0);
+                // 关掉只是收起：通知外面把引用放掉，下次再打开时重新建窗口
+                var self = _open;
+                _open = null;
+                Win.DeleteObject(self._font);
+                self._onClosed();
                 return 0;
         }
         return Win.DefWindowProcW(window, msg, wParam, lParam);

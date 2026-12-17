@@ -13,7 +13,16 @@
     <!-- 裁剪分析对 WinRT 投影（PDF 渲染依赖）的泛型回退路径报 IL2081，属于投影自身的注解缺口；本项目的代码不使用动态访问注解，
          这个代码号只可能来自投影。升级 Windows SDK 投影包后，要用裁剪后的发布产物实测一遍 PDF 渲染和打印。 -->
     <NoWarn>$(NoWarn);IL2081</NoWarn>
+    <!-- 程序自己的图标（窗口、任务栏、开始菜单）：和通知区域里「已连接」的是同一枚 -->
+    <ApplicationIcon>Icons\tray-connected.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 通知区域的两枚图标：嵌在程序里，运行时按任务栏的图标大小取最合适的一档。改图案用同目录的 make-icons.py 重新生成 -->
+    <EmbeddedResource Include="Icons\tray-connected.ico" />
+    <EmbeddedResource Include="Icons\tray-disconnected.ico" />
+    <InternalsVisibleTo Include="RemotePrint.Client.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\RemotePrint.Client.Core\RemotePrint.Client.Core.csproj" />

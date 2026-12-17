@@ -28,7 +28,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 PrivilegesRequired=admin
-; 升级时客户端正在运行：请用户关掉它，装完不替用户重新打开
+; 升级时客户端多半在通知区域里运行：请用户关掉它，装完不替用户重新打开
 CloseApplications=yes
 CloseApplicationsFilter={#ClientExe}
 RestartApplications=no
@@ -55,8 +55,9 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignorever
 
 [Icons]
 Name: "{group}\{cm:ClientShortcut}"; Filename: "{app}\{#ClientExe}"
+; 登录自启的快捷方式带 --hidden：登录后客户端只在通知区域里出现，不弹设置窗口（配置还不完整时客户端自己会弹）。
 ; 放在运行安装程序的那个用户的「启动」文件夹里：只有他会自动启动，别的用户登录不受影响
-Name: "{userstartup}\{cm:ClientShortcut}"; Filename: "{app}\{#ClientExe}"; Tasks: autostart
+Name: "{userstartup}\{cm:ClientShortcut}"; Filename: "{app}\{#ClientExe}"; Parameters: "--hidden"; Tasks: autostart
 
 [Run]
 ; 安装程序是提权运行的；用最初启动它的那个普通用户身份打开客户端，否则客户端会以管理员身份运行
