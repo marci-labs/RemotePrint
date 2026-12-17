@@ -75,7 +75,8 @@ foreach ($line in $section) { $notes.Add($line) }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 # 不带字节顺序标记的 UTF-8：发布说明的第一个字符必须是标题的井号
 $utf8 = New-Object Text.UTF8Encoding($false)
-[IO.File]::WriteAllLines((Join-Path (Resolve-Path $OutDir).Path 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
+# LF 换行：Linux 上的 sha256sum -c 遇到回车符会找不到文件
+[IO.File]::WriteAllText((Join-Path (Resolve-Path $OutDir).Path 'SHA256SUMS.txt'), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
 [IO.File]::WriteAllLines((Join-Path (Resolve-Path $OutDir).Path 'release-notes.md'), [string[]]$notes, $utf8)
 $checksums | ForEach-Object { $_ }
 'release notes: {0} lines -> {1}' -f $notes.Count, (Join-Path $OutDir 'release-notes.md')
