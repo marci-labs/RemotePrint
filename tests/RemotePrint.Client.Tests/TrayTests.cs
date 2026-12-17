@@ -117,6 +117,8 @@ public sealed class TrayProcessTests : IDisposable
 
     readonly string _directory = ClientConfigTests.NewDirectory();
     readonly List<Process> _started = [];
+    // 每个进程的错误输出：进程出了未处理异常时，异常就在这里面
+    readonly Dictionary<int, Task<string>> _errors = [];
 
     public void Dispose()
     {
@@ -135,14 +137,25 @@ public sealed class TrayProcessTests : IDisposable
         return path;
     }
 
+    // 从测试输出的 client 子目录启动（构建时复制过来的客户端自己的输出目录，依赖齐全）
     Process Start(string config, params string[] further)
     {
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "RemotePrint.Client.exe")) { UseShellExecute = false };
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "client", "RemotePrint.Client.exe"))
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
         foreach (var argument in new[] { "--config", config }.Concat(further)) start.ArgumentList.Add(argument);
         var process = Process.Start(start)!;
         _started.Add(process);
+        _errors[process.Id] = process.StandardError.ReadToEndAsync();
+        process.StandardOutput.ReadToEndAsync();
         return process;
     }
+
+    // 进程已经结束时的错误输出（没结束就是空串）
+    string OutputOf(Process process) => process.HasExited ? _errors[process.Id].GetAwaiter().GetResult() : "";
 
     static void SkipWhenAClientIsAlreadyRunning()
     {
@@ -150,16 +163,17 @@ public sealed class TrayProcessTests : IDisposable
         Skip.If(running.Length > 0, $"本机已经有 {running.Length} 个 RemotePrint 客户端在运行，单实例的互斥会让这些用例连到它上面。");
     }
 
-    static nint Wait(string what, int processId, string windowClass, bool visibleOnly)
+    nint Wait(string what, Process process, string windowClass, bool visibleOnly)
     {
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(30))
         {
-            var window = Find(processId, windowClass, visibleOnly);
+            var window = Find(process.Id, windowClass, visibleOnly);
             if (window != 0) return window;
+            if (process.HasExited) throw new Xunit.Sdk.XunitException($"{what}：等 {windowClass} 窗口的时候客户端已经退出，退出码 {process.ExitCode}。{OutputOf(process)}");
             Thread.Sleep(100);
         }
-        throw new Xunit.Sdk.XunitException($"{what}：30 秒内没有等到 {windowClass} 窗口。");
+        throw new Xunit.Sdk.XunitException($"{what}：30 秒内没有等到 {windowClass} 窗口。{OutputOf(process)}");
     }
 
     static void WaitGone(nint window)
@@ -169,19 +183,24 @@ public sealed class TrayProcessTests : IDisposable
         Assert.False(IsWindow(window), "窗口 10 秒内没有关掉。");
     }
 
+    void ExitedWithCodeZero(Process process, string what)
+    {
+        Assert.True(process.WaitForExit(20000), $"{what}：20 秒内没有退出。");
+        Assert.True(process.ExitCode == 0, $"{what}：退出码是 {process.ExitCode}，应该是 0。{OutputOf(process)}");
+    }
+
     [SkippableFact]
     public void A_hidden_start_opens_no_window_and_ends_when_the_tray_window_is_closed()
     {
         SkipWhenAClientIsAlreadyRunning();
         using var client = Start(WriteConfig(_directory, CompleteConfig), "--hidden");
 
-        var tray = Wait("隐藏启动", client.Id, TrayIcon.WindowClass, visibleOnly: false);
+        var tray = Wait("隐藏启动", client, TrayIcon.WindowClass, visibleOnly: false);
         Thread.Sleep(1000);
         Assert.Equal(0, Find(client.Id, "RemotePrintSettings", visibleOnly: true));
 
         PostClose(tray);
-        Assert.True(client.WaitForExit(20000), "关掉托盘窗口之后客户端应该退出。");
-        Assert.Equal(0, client.ExitCode);
+        ExitedWithCodeZero(client, "关掉托盘窗口之后");
     }
 
     [SkippableFact]
@@ -190,11 +209,11 @@ public sealed class TrayProcessTests : IDisposable
         SkipWhenAClientIsAlreadyRunning();
         using var client = Start(WriteConfig(_directory, IncompleteConfig), "--hidden");
 
-        var tray = Wait("隐藏启动", client.Id, TrayIcon.WindowClass, visibleOnly: false);
-        Wait("配置不完整时的隐藏启动", client.Id, "RemotePrintSettings", visibleOnly: true);
+        var tray = Wait("隐藏启动", client, TrayIcon.WindowClass, visibleOnly: false);
+        Wait("配置不完整时的隐藏启动", client, "RemotePrintSettings", visibleOnly: true);
 
         PostClose(tray);
-        Assert.True(client.WaitForExit(20000));
+        ExitedWithCodeZero(client, "关掉托盘窗口之后");
     }
 
     [SkippableFact]
@@ -203,13 +222,12 @@ public sealed class TrayProcessTests : IDisposable
         SkipWhenAClientIsAlreadyRunning();
         var config = WriteConfig(_directory, CompleteConfig);
         using var client = Start(config, "--hidden");
-        var tray = Wait("隐藏启动", client.Id, TrayIcon.WindowClass, visibleOnly: false);
+        var tray = Wait("隐藏启动", client, TrayIcon.WindowClass, visibleOnly: false);
 
         // 不带 --hidden 再启动一次：它自己退出，正在运行的那个客户端打开设置窗口
         using var second = Start(config);
-        Assert.True(second.WaitForExit(20000), "第二次启动的客户端应该马上退出。");
-        Assert.Equal(0, second.ExitCode);
-        var window = Wait("再次启动", client.Id, "RemotePrintSettings", visibleOnly: true);
+        ExitedWithCodeZero(second, "第二次启动的客户端");
+        var window = Wait("再次启动", client, "RemotePrintSettings", visibleOnly: true);
 
         // 关掉窗口只是收起：进程和托盘窗口都还在
         PostClose(window);
@@ -218,8 +236,7 @@ public sealed class TrayProcessTests : IDisposable
         Assert.True(IsWindow(tray));
 
         PostClose(tray);
-        Assert.True(client.WaitForExit(20000), "关掉托盘窗口之后客户端应该退出。");
-        Assert.Equal(0, client.ExitCode);
+        ExitedWithCodeZero(client, "关掉托盘窗口之后");
     }
 
     [SkippableFact]
@@ -231,8 +248,7 @@ public sealed class TrayProcessTests : IDisposable
         Thread.Sleep(1500);
         Assert.Equal(0, Find(client.Id, TrayIcon.WindowClass, visibleOnly: false));
         Assert.Equal(0, Find(client.Id, "RemotePrintSettings", visibleOnly: true));
-        Assert.True(client.WaitForExit(20000));
-        Assert.Equal(0, client.ExitCode);
+        ExitedWithCodeZero(client, "无界面模式到时间之后");
     }
 
     // 用到的系统接口，共这一处声明。只按进程号找本用例启动的客户端自己的窗口，也只给它们发消息。

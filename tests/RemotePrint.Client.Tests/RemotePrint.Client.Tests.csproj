@@ -6,10 +6,19 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\RemotePrint.Client.Core\RemotePrint.Client.Core.csproj" />
-    <!-- 进程级的用例要启动客户端程序本身：引用它，构建时把程序带进测试的输出目录 -->
+    <!-- 进程级的用例要启动客户端程序本身：引用它，构建顺序才有保证 -->
     <ProjectReference Include="..\..\src\RemotePrint.Client\RemotePrint.Client.csproj" />
     <ProjectReference Include="..\..\src\RemotePrint.Contracts\RemotePrint.Contracts.csproj" />
     <ProjectReference Include="..\..\src\RemotePrint.Server\RemotePrint.Server.csproj" />
   </ItemGroup>
+
+  <!-- 把客户端自己的构建输出（带着它全部的依赖）复制到测试输出的 client 子目录，用例从那里启动它。
+       只引用工程时，测试目录里缺它的部分依赖，程序一起动就找不到程序集。 -->
+  <Target Name="CopyClientForTests" AfterTargets="Build">
+    <ItemGroup>
+      <ClientOutput Include="..\..\src\RemotePrint.Client\bin\$(Configuration)\$(TargetFramework)\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ClientOutput)" DestinationFiles="@(ClientOutput->'$(OutDir)client\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
