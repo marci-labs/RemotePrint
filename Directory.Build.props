@@ -12,7 +12,7 @@
     <Product>RemotePrint</Product>
     <Copyright>Copyright (c) 2026 RemotePrint Contributors</Copyright>
     <!-- 版本的唯一来源：程序集的版本、程序文件属性里的版本、安装包的文件名和文件属性都取它 -->
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
